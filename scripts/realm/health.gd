@@ -22,6 +22,19 @@ const MEAL_HEAL := 30.0
 const INN_COINS := 10
 const REGEN_PER_MIN := 1.0
 const HUNGRY_AFTER_DAYS := 2
+## A fresh town gets a few clear days before anybody catches anything on their
+## own. Without it the daily roll (two dozen people at a few percent each)
+## put a "sickness in the town" banner up in nearly every game by day 2 or 3,
+## with the crew in bed before the player had built a thing. Tunable; infect()
+## and outbreak() (tests, scripted events) are not held back by it.
+const GRACE_DAYS := 6
+## For a while after the grace period cases are milder: they drain health at
+## this share of the full rate, so somebody is unwell rather than bedridden.
+const SOFT_UNTIL_DAY := 12
+const EARLY_SEVERITY := 0.5
+## At most this many fresh cases a night, however bad the odds, so one bad
+## roll cannot lay up the whole crew at once.
+const MAX_NEW_PER_DAY := 2
 
 var realm: Realm
 var sick: Dictionary = {}        ## worker_id -> {illness, since_day, severity}
@@ -45,7 +58,8 @@ func setup(r: Realm) -> void:
 func infect(w: Worker, illness: String) -> void:
 	if w == null or not ILLS.has(illness) or sick.has(w.memory.worker_id):
 		return
-	sick[w.memory.worker_id] = {"illness": illness, "since_day": realm.clock.day, "severity": 1.0}
+	sick[w.memory.worker_id] = {"illness": illness, "since_day": realm.clock.day,
+		"severity": severity_for(realm.clock.day)}
 	w.remark("I am %s." % str(ILLS[illness]["line"]))
 	realm.note("health", "%s came down with %s." % [w.display_name(), illness])
 
@@ -64,6 +78,16 @@ func outbreak(kind: String, n: int) -> int:
 	if did > 0:
 		realm.say("%s is going through the town. %d down with it." % [kind.capitalize(), did])
 	return did
+
+
+## How hard a case caught on this day hits: softer in the town's first days.
+static func severity_for(day: int) -> float:
+	return EARLY_SEVERITY if day < SOFT_UNTIL_DAY else 1.0
+
+
+## Whether people can fall ill on their own yet (the nightly roll).
+static func in_grace(day: int) -> bool:
+	return day < GRACE_DAYS
 
 
 func is_sick(w: Worker) -> bool:
@@ -118,8 +142,15 @@ func on_day(day: int) -> void:
 		chance += 0.02
 	var weather: Node = realm.system("Weather")
 	var cold := weather != null and weather.has_method("temperature") and float(weather.call("temperature")) < 4.0
-	for w: Worker in realm.crew.workers:
-		if no_new_cases or not is_instance_valid(w) or sick.has(w.memory.worker_id):
+	var fresh := 0
+	# Shuffled, so the cap does not always land on the first names on the list
+	# (which are the founding crew).
+	var roll_order: Array = realm.crew.workers.duplicate()
+	roll_order.shuffle()
+	for w: Worker in roll_order:
+		if no_new_cases or in_grace(day) or fresh >= MAX_NEW_PER_DAY:
+			break
+		if not is_instance_valid(w) or sick.has(w.memory.worker_id):
 			continue
 		var c := pop.for_worker(w)
 		var roll := chance
@@ -130,6 +161,7 @@ func on_day(day: int) -> void:
 		if _rng.randf() < clampf(roll, 0.0, 0.4):
 			var kinds := ILLS.keys()
 			infect(w, kinds[_rng.randi() % kinds.size()])
+			fresh += 1
 	# The sick worsen, recover, or die.
 	for wid: String in sick.keys():
 		var w2: Worker = realm.crew.get_worker(wid)
