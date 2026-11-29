@@ -19,6 +19,12 @@ const POLL_SECONDS := 1.0
 ## what the crew raised counts toward "your" village.
 const FOUNDING_POPULATION := 15
 
+## Village -> Town -> City needs people and buildings as well as the right
+## kinds of building (Town.TIER_NEEDS). Tunable: tier -> minimum. "built" counts
+## only what the crew raised, not the founding houses.
+const TIER_MIN_POPULATION := {2: 0, 3: 20, 4: 35}
+const TIER_MIN_BUILT := {2: 2, 3: 6, 4: 12}
+
 ## id, title, how it reads on the list, coin reward. Order is the order shown.
 const MILESTONES: Array[Dictionary] = [
 	{"id": "first_order", "title": "First Words", "desc": "Give an order that a worker accepts.", "reward": 100},
@@ -62,6 +68,7 @@ func setup(t: Town, c: Crew, gc: GameClock, f: Farm, r: Node, d: Dispatcher) -> 
 	realm = r
 	dispatch = d
 	_last_tier = town.tier
+	town.tier_gate = _tier_gate
 	if farm != null:
 		farm.harvested.connect(func(_k: String, _n: int) -> void:
 			harvested_any = true
@@ -97,6 +104,32 @@ func _process(delta: float) -> void:
 
 # --------------------------------------------------------------- rank
 
+## What a rank wants beyond its buildings, as phrases for the next-goal line.
+func _tier_gate(next_tier: int) -> Array[String]:
+	var out: Array[String] = []
+	var pop_need := int(TIER_MIN_POPULATION.get(next_tier, 0))
+	if pop_need > 0 and population() < pop_need:
+		out.append("%d people (now %d)" % [pop_need, population()])
+	var built_need := int(TIER_MIN_BUILT.get(next_tier, 0))
+	if built_need > 0 and built_by_crew() < built_need:
+		out.append("%d buildings raised (now %d)" % [built_need, built_by_crew()])
+	return out
+
+
+## The one line the main screen carries: rank, people, buildings, next goal.
+func status_line() -> String:
+	return "%s  ·  %d people  ·  %d built" % [rank_name().to_upper(), population(), built_by_crew()]
+
+
+## "Next: Village — a cottage, a store, 2 buildings raised (now 1)".
+func next_goal_line() -> String:
+	if tier() >= RANKS.size():
+		return "The greatest rank there is."
+	var miss := missing_for_next()
+	if miss.is_empty():
+		return "Ready to become a %s: finish any building." % rank_name(tier() + 1)
+	return "Next: %s — %s" % [rank_name(tier() + 1), ", ".join(miss)]
+
 func tier() -> int:
 	return clampi(town.tier, 1, RANKS.size()) if town != null else 1
 
@@ -118,9 +151,14 @@ func rank_progress() -> float:
 	if town == null or tier() >= RANKS.size():
 		return 1.0
 	var need: Array = Town.TIER_NEEDS.get(tier() + 1, [])
-	if need.is_empty():
+	var total := need.size()
+	if int(TIER_MIN_POPULATION.get(tier() + 1, 0)) > 0:
+		total += 1
+	if int(TIER_MIN_BUILT.get(tier() + 1, 0)) > 0:
+		total += 1
+	if total == 0:
 		return 1.0
-	return float(need.size() - missing_for_next().size()) / float(need.size())
+	return clampf(float(total - missing_for_next().size()) / float(total), 0.0, 1.0)
 
 
 func next_rank_line() -> String:
@@ -207,6 +245,10 @@ func _met(id: String) -> bool:
 func evaluate() -> void:
 	if town == null:
 		return
+	# People arrive without anything being built; a rank whose last missing
+	# piece was the head count is reached here rather than at the next job.
+	if not _silent:
+		town.try_advance()
 	if tier() != _last_tier:
 		_last_tier = tier()
 		rank_changed.emit(_last_tier, rank_name())

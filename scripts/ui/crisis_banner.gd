@@ -151,7 +151,7 @@ func _process(delta: float) -> void:
 	_slide = minf(_slide + delta * 3.5, 1.0)
 	var ease_t := 1.0 - pow(1.0 - _slide, 3.0)
 	# Below the village card that sits at the top centre of the HUD.
-	var top := 98.0 if get_viewport_rect().size.x >= 900.0 else 150.0
+	var top := 122.0 if get_viewport_rect().size.x >= 900.0 else 170.0
 	_panel.position.y = lerpf(-_panel.size.y - 10.0, top, ease_t)
 	bottom = top + _panel.size.y
 	if _tone == "alert":

@@ -270,6 +270,13 @@ const TIER_NEEDS := {
 }
 
 
+## Extra conditions on a rank, beyond its buildings (Progression installs
+## one: people and buildings raised). Takes the tier, returns what is still
+## missing as short phrases. Unset in the bare tests, which then advance on
+## buildings alone as before.
+var tier_gate: Callable
+
+
 func needs_met_for(next_tier: int) -> Array[String]:
 	var missing: Array[String] = []
 	var have: Array[String] = []
@@ -278,6 +285,9 @@ func needs_met_for(next_tier: int) -> Array[String]:
 	for need: String in TIER_NEEDS.get(next_tier, []):
 		if need not in have:
 			missing.append(need)
+	if tier_gate.is_valid() and TIER_NEEDS.has(next_tier):
+		for extra: Variant in tier_gate.call(next_tier):
+			missing.append(str(extra))
 	return missing
 
 

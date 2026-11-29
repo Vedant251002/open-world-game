@@ -22,6 +22,8 @@ var _card_name: Label
 var _card_rank: Label
 var _card_bar: RankBar
 var _card_count: Label
+var _card_next: Label
+var _card_t := 0.0
 var _banner: PanelContainer
 var _b_title: Label
 var _b_desc: Label
@@ -96,9 +98,10 @@ func _build() -> void:
 	_card.offset_top = 14
 	_card.mouse_filter = Control.MOUSE_FILTER_STOP
 	_card.gui_input.connect(_on_card_input)
-	# Not on the main screen: the rank is a J / pause-menu look-up, and the
-	# celebration banner below is what announces a change.
-	_card.visible = false
+	# On the main screen, compact: rank, people, buildings and the next goal,
+	# so the player always knows what growing the village takes. J (or a
+	# tap) opens the full list.
+	_card.visible = true
 	_root.add_child(_card)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", int(12 * _k))
@@ -124,6 +127,11 @@ func _build() -> void:
 	_card_bar.custom_minimum_size = Vector2(190 * _k, 8 * _k)
 	_card_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(_card_bar)
+	_card_next = UiTheme.label("", int(12 * _k), UiTheme.INK, 600)
+	_card_next.custom_minimum_size = Vector2(300 * _k, 0)
+	_card_next.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_card_next.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(_card_next)
 	if not _touch:
 		var kc := UiTheme.key_cap("J", int(12 * _k))
 		kc.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -140,7 +148,7 @@ func _build() -> void:
 	_banner.add_theme_stylebox_override("panel", bsb)
 	_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_banner.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_banner.offset_top = 112
+	_banner.offset_top = 126
 	_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_banner.visible = false
 	_root.add_child(_banner)
@@ -245,8 +253,7 @@ func refresh() -> void:
 	_card_banner.set_banner(identity.colour(), identity.emblem())
 	_card_name.text = _display_name()
 	_card_rank.text = prog.rank_name().to_upper()
-	_card_count.text = "%d / %d" % [prog.count_done(), Progression.MILESTONES.size()]
-	_card_bar.snap(prog.rank_progress())
+	_refresh_card()
 	_panel_head_banner.set_banner(identity.colour(), identity.emblem())
 	_panel_head_name.text = _display_name()
 	_panel_head_rank.text = "%s   ·   %d of %d milestones" % [prog.rank_name(),
@@ -254,6 +261,19 @@ func refresh() -> void:
 	_panel_head_bar.snap(prog.rank_progress())
 	_panel_head_next.text = prog.next_rank_line()
 	_fill_list()
+
+
+## The main-screen card only; cheap enough to run every second.
+func _refresh_card() -> void:
+	_card_rank.text = prog.rank_name().to_upper()
+	var ct := "%d people  ·  %d built  ·  %d/%d milestones" % [prog.population(), prog.built_by_crew(),
+		prog.count_done(), Progression.MILESTONES.size()]
+	if _card_count.text != ct:
+		_card_count.text = ct
+	var nt := prog.next_goal_line()
+	if _card_next.text != nt:
+		_card_next.text = nt
+	_card_bar.snap(prog.rank_progress())
 
 
 func _fill_list() -> void:
@@ -316,8 +336,9 @@ func _desc_for(id: String) -> String:
 
 func _on_rank_changed(_t: int, rank_name: String) -> void:
 	refresh()
-	celebrate("YOUR VILLAGE GROWS", "%s is now a %s" % [_display_name(), rank_name],
-		"", 0)
+	celebrate("YOUR VILLAGE GROWS", "%s is now a %s!" % [_display_name(), rank_name],
+		"%d people, %d buildings raised. %s" % [prog.population(), prog.built_by_crew(),
+			prog.next_goal_line()], 0)
 
 
 ## Queues a banner. Used for milestones, rank-ups and the tutorial's reward.
@@ -345,7 +366,7 @@ func _next_banner() -> void:
 	_banner.visible = true
 	_banner.modulate.a = 0.0
 	# Under a crisis banner if one is up, not on top of it.
-	var rest := maxf(112.0, CrisisBanner.bottom + 14.0)
+	var rest := maxf(_card.size.y + 28.0 if _card.visible else 112.0, CrisisBanner.bottom + 14.0)
 	_banner.offset_top = rest - 32.0
 	var tw := create_tween()
 	tw.set_parallel(true)
@@ -413,5 +434,9 @@ func _process(_delta: float) -> void:
 	if hud != null and hud.chat != null and hud.chat.open:
 		show = false
 	_root.visible = show
+	_card_t -= _delta
+	if show and _card_t <= 0.0:
+		_card_t = 1.0
+		_refresh_card()
 	if open and not show:
 		set_open(false)
