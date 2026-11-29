@@ -628,9 +628,16 @@ static func produces_site(verb: String) -> bool:
 ##
 ## `allowed` narrows the list to one role's capabilities. Empty means all of
 ## them, which is what the builder role amounts to.
-static func describe_for_tier(tier: int, allowed: Array = []) -> String:
-	var lines: Array[String] = []
-	var table := all()
+## The verbs a worker is offered at this tier: one list for both the prompt's
+## AVAILABLE section and the tools actually sent, so the model is never told
+## about an action it then has no tool to call. `registered` adds the
+## kingdom's own verbs (taxes, decrees, repairs...). Those are only offered in
+## the JSON-plan prompt: with tools they are not sent (forty more tools would
+## double every prompt), and the kingdom's keyword routes take those orders
+## before the model is asked.
+static func offered(tier: int, allowed: Array = [], registered: bool = true) -> Array[String]:
+	var out: Array[String] = []
+	var table := all() if registered else VERBS
 	for v: String in table:
 		var e: Dictionary = table[v]
 		if int(e["tier"]) > tier:
@@ -638,6 +645,14 @@ static func describe_for_tier(tier: int, allowed: Array = []) -> String:
 		if not allowed.is_empty() and capability_of(v) not in allowed \
 				and not bool(e.get("anyone", false)):
 			continue
+		out.append(v)
+	return out
+
+
+static func describe_for_tier(tier: int, allowed: Array = [], registered: bool = true) -> String:
+	var lines: Array[String] = []
+	for v: String in offered(tier, allowed, registered):
+		var e: Dictionary = entry(v)
 		var fields: Array[String] = []
 		for f: String in e["required"]:
 			fields.append(f)

@@ -66,7 +66,7 @@ static func chips(mem: WorkerMemory) -> Array[String]:
 		out.append("Strong-willed")
 	var q := float(t.get("question_threshold", 0.5))
 	if q < 0.3:
-		out.append("Asks first")
+		out.append("Checks if unclear")
 	elif q > 0.8:
 		out.append("Gets on with it")
 	if out.size() > 4:

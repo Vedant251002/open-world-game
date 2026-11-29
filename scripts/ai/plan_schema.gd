@@ -451,8 +451,9 @@ static func tools_for(tier: int, allowed: Array = []) -> Array:
 		"function": {
 			"name": "ask",
 			"description": ("Ask your employer one short question before you start, "
-				+ "when the order is too vague to do well and a guess would likely be "
-				+ "wrong. Do no work this turn; the answer comes back to you."),
+				+ "only when the order names nothing to build or do (\"put something up "
+				+ "over there\"). Never for a named building or job: plan that and state "
+				+ "your assumptions. Do no work this turn; the answer comes back to you."),
 			"parameters": {
 				"type": "object",
 				"properties": {
@@ -463,12 +464,9 @@ static func tools_for(tier: int, allowed: Array = []) -> Array:
 			},
 		},
 	}]
-	for verb: String in Steps.VERBS:
+	# The same list the prompt's AVAILABLE section is written from.
+	for verb: String in Steps.offered(tier, allowed, false):
 		var v: Dictionary = Steps.VERBS[verb]
-		if int(v["tier"]) > tier:
-			continue
-		if not allowed.is_empty() and Steps.capability_of(verb) not in allowed:
-			continue
 		var props := {}
 		var required: Array = []
 		for f: String in v["required"]:

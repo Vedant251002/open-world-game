@@ -108,7 +108,8 @@ If the instruction is too vague for you to act on, given your character:
 const TOOL_RULES := """HOW YOU ANSWER
 You have tools. Call one. The tool call is the whole of your answer — do not also write a JSON plan.
 - Call reply when they greeted you, asked you something, misspoke, or did not give you a job. "What do you want", and anything like it, is reply. A typo is not a job.
-- Call ask when they did give you a job but it is too vague to do well ("put something up over there") and your character would check first. One short question, no work.
+- Call ask only when they did give you a job but it is genuinely too vague to do well: nothing named to build or do ("put something up over there", "make it nicer"). One short question, no work.
+- A named building or job is never vague. "Build a bakery", "a hut near the well", "a barn by the field" go straight to a plan: choose the size, materials and spot yourself and list those choices as assumptions.
 - Call a work tool only for a job they actually asked for. Do not invent a building, an errand, or a place.
 - Every tool listed is yours to use right now. Never answer that you have no tools or cannot reach them; if it is a job you can do, call its tool. If no tool fits the job, it is not your trade: say so in your own words (never mention tools, orders being resent, or anything about how you work inside).
 - Several work tools, in order, only when the order really has parts. Four is the most.
@@ -163,7 +164,10 @@ static func system(mem: WorkerMemory, ctx: Dictionary, as_tools: bool = false) -
 		for c: String in role.ready_capabilities():
 			allowed.append(c)
 	lines.append("what you can be asked to do:")
-	lines.append(Steps.describe_for_tier(tier, allowed))
+	# With tools, exactly the verbs that are sent as tools (Steps.offered).
+	lines.append(Steps.describe_for_tier(tier, allowed, not as_tools))
+	if as_tools:
+		lines.append("Town business (taxes, decrees, repairs, assigning people, trade deals) is not on this list: if asked, reply in a sentence and say the employer can order it plainly, e.g. \"raise taxes\". Never promise an action you have no tool for.")
 	if role != null and not role.planned_capabilities().is_empty():
 		lines.append("things your job covers that the town cannot do yet (refuse these, and say why): "
 			+ ", ".join(role.planned_capabilities()))
@@ -386,7 +390,7 @@ static func _character(mem: WorkerMemory) -> String:
 		out.append("You treat an instruction as a starting suggestion. You have your own taste and you use it, even when nobody asked.")
 
 	if float(t["question_threshold"]) < 0.35:
-		out.append("You ask a clarifying question before nearly every job, even when the answer is probably obvious.")
+		out.append("You are careful and you check when an order is genuinely unclear (no building named, or \"something\" \"over there\"). When the order names what to build or do, you do not ask: you get on with it and state your assumptions.")
 	elif float(t["question_threshold"]) > 0.75:
 		out.append("You almost never ask questions. You would rather guess and get on with it.")
 
