@@ -11,14 +11,19 @@ Bound to 127.0.0.1 so nothing outside this machine can use it.
 Only haiku and sonnet are allowed. Not for real players: a personal
 subscription must not serve other people's requests.
 """
-import json, os, re, subprocess, sys, time, uuid
+import json, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("BRIDGE_PORT", "8787"))
 DEFAULT = os.environ.get("BRIDGE_MODEL", "haiku")
 ALLOWED = {"haiku", "sonnet"}
-JAIL = os.path.expanduser("~/.hermes/cache/scratch/claude_bridge_cwd")
-LOG = os.path.expanduser("~/open-world-game/_tools/claude_bridge.log")
+# A scratch working directory for the CLI (read-only sandbox), and the log
+# next to this script. Both portable: Linux, macOS and Windows.
+JAIL = os.environ.get("BRIDGE_CWD") or os.path.join(tempfile.gettempdir(), "claude_bridge_cwd")
+LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude_bridge.log")
+# On Windows the npm-installed CLI is a .cmd shim, which subprocess only finds
+# by its full path.
+CLI = shutil.which("claude") or "claude"
 
 
 def pick_model(asked: str) -> str:
@@ -45,7 +50,7 @@ def run(body: dict) -> tuple[str, dict]:
         else:
             convo.append(f"[{m.get('role', 'user')}]\n{t}")
     prompt = "\n\n".join(convo) if len(convo) > 1 else (convo[0].split("\n", 1)[-1] if convo else "")
-    cmd = ["claude", "-p", "--model", model, "--output-format", "json",
+    cmd = [CLI, "-p", "--model", model, "--output-format", "json",
            "--tools", "", "--no-session-persistence", "--setting-sources", "",
            "--strict-mcp-config"]
     rf = body.get("response_format") or {}
@@ -81,7 +86,7 @@ def run(body: dict) -> tuple[str, dict]:
         raise RuntimeError(str(d.get("result"))[:400])
     out = d.get("structured_output")
     if os.environ.get("BRIDGE_DEBUG"):
-        dd = os.path.expanduser("~/.hermes/cache/scratch/bridge_dump")
+        dd = os.path.join(JAIL, "bridge_dump")
         os.makedirs(dd, exist_ok=True)
         tag = ("tools-" if tools else "plain-") + time.strftime("%H%M%S") + "-" + uuid.uuid4().hex[:4]
         json.dump({"body": body, "out": out, "result": d.get("result")},

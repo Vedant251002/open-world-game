@@ -11,15 +11,20 @@ Bound to 127.0.0.1 so nothing outside this machine can use it.
 Only the models in ALLOWED are used. Not for real players: a personal
 subscription must not serve other people's requests.
 """
-import json, os, re, subprocess, sys, time, uuid
+import json, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("BRIDGE_PORT", "8788"))
 DEFAULT = os.environ.get("BRIDGE_MODEL", "gpt-6-luna")
 ALLOWED = {"gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-terra"}
 EFFORT = os.environ.get("BRIDGE_EFFORT", "none")
-JAIL = os.path.expanduser("~/.hermes/cache/scratch/codex_bridge_cwd")
-LOG = os.path.expanduser("~/open-world-game/_tools/codex_bridge.log")
+# A scratch working directory for the CLI (read-only sandbox), and the log
+# next to this script. Both portable: Linux, macOS and Windows.
+JAIL = os.environ.get("BRIDGE_CWD") or os.path.join(tempfile.gettempdir(), "codex_bridge_cwd")
+LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex_bridge.log")
+# On Windows the npm-installed CLI is a .cmd shim, which subprocess only finds
+# by its full path.
+CLI = shutil.which("codex") or "codex"
 
 
 def pick_model(asked: str) -> str:
@@ -86,7 +91,7 @@ def run(body: dict) -> tuple[str, dict]:
     os.makedirs(JAIL, exist_ok=True)
     tag = uuid.uuid4().hex[:8]
     outf, schf = f"{JAIL}/out_{tag}.txt", f"{JAIL}/schema_{tag}.json"
-    cmd = ["codex", "exec", "-m", model, "-c", f"model_reasoning_effort={EFFORT}", "--skip-git-repo-check",
+    cmd = [CLI, "exec", "-m", model, "-c", f"model_reasoning_effort={EFFORT}", "--skip-git-repo-check",
            "--ephemeral", "--ignore-rules", "-s", "read-only", "-o", outf]
     if schema:
         json.dump(schema, open(schf, "w"))
@@ -108,7 +113,7 @@ def run(body: dict) -> tuple[str, dict]:
     m = re.search(r"tokens used\s*\n?\s*([\d,]+)", p.stderr or "")
     toks = int(m.group(1).replace(",", "")) if m else 0
     if os.environ.get("BRIDGE_DEBUG"):
-        dd = os.path.expanduser("~/.hermes/cache/scratch/bridge_dump")
+        dd = os.path.join(JAIL, "bridge_dump")
         os.makedirs(dd, exist_ok=True)
         json.dump({"body": body, "raw": raw}, open(f"{dd}/codex-{time.strftime('%H%M%S')}-{tag}.json", "w"), indent=1)
     meta = {"model": model, "secs": round(time.time() - t0, 1), "in": toks, "out": 0, "schema": bool(schema)}

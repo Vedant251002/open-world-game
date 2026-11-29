@@ -1,4 +1,6 @@
-# DELEGATE
+# Townspeak
+
+*(formerly DELEGATE; the release files are still called `Delegate`.)*
 
 > You cannot touch anything. You can only talk to three people.
 
@@ -40,6 +42,47 @@ To give the villagers a model to think with, put a `.env` file with your key
 (see `.env.example`) **in the same folder as `Delegate.exe`**. Without one the
 game runs offline on the built-in plan library. Saves and settings live in
 `%APPDATA%\Godot\app_userdata\DELEGATE`; a `.env` placed there works too.
+
+## How to play
+
+You grow a village into a city without touching a thing: walk up to someone,
+press **E** (or TALK), and say what you want in plain words. Everyone has a
+trade, shown under their name (**Tobias** · builds anything, **Ren** · fields
+& harvest, **Mira** · runs the store), so ask the right person.
+
+A new game walks you through it. The card on the right gives you an order to
+copy, then a checklist of starter quests that tick themselves off as they
+really happen, in any order:
+
+| Say this | to | and you get |
+| --- | --- | --- |
+| `build a hut near the well` | Tobias | your first building, with his assumptions listed top right |
+| `I'd like to hire you as a baker` | a villager with no trade | a new crew member |
+| `follow me`, then on open grass `sow wheat here` | Ren | a planted field where you stand (ripe in a few days) |
+| `bring in the harvest` | Ren | food in the stores |
+| `build a bakery` | Tobias | somewhere for the baker to work |
+| `how is the town doing?` | anyone | an answer from the town's records |
+
+More to try: `no, thatch` (a correction he remembers), `follow me` /
+`wait here`, `every morning, bring in the harvest` (a standing job),
+`hire you as a guard`, `who is sick?`. Press **M** for the map, **J** for the
+village's rank and milestones, **K** to skip the tutorial.
+
+Orders take a few seconds to think through (10–30 s on a slow model). You
+don't have to wait: the worker stands with a thinking badge and a timer
+("Sketching the plan… 12 s"), and you can walk off and give other people
+orders in the meantime. Changed your mind? Say `actually, make it a barn`
+while they're still thinking and the pending order is replaced.
+
+**Growing the village.** The card at the top of the screen shows the rank
+(Hamlet → Village → Town → City), people, buildings your crew raised, and what
+the next rank still needs, e.g. *Next: Village — 2 buildings raised (now 1)*.
+Each rank needs certain buildings plus a head count and a number of buildings
+raised; the numbers are `TIER_MIN_POPULATION` / `TIER_MIN_BUILT` in
+`scripts/sim/progression.gd` and `TIER_NEEDS` in `scripts/sim/town.gd`.
+
+Sickness doesn't break out on its own in the first `GRACE_DAYS` (6) days, and
+cases before day 12 are milder (`scripts/realm/health.gd`).
 
 ## Graphics settings
 
@@ -110,6 +153,31 @@ The free tier caps tokens per minute rather than just requests, so sustained
 play is roughly an order a minute; repeated orders are served from the
 archetype cache and never leave the machine.
 
+### Other providers, and a local Codex or Claude bridge
+
+`AI_PROVIDER` in `.env` picks the provider; the table of endpoints and model
+variables is in `scripts/ai/provider.gd` (`chat`, `groq`, `orcarouter`,
+`opencode`, `llm7`, plus the two local bridges below). `--provider=X` overrides
+it for one run, and `--offline` forces the plan library.
+
+To playtest on your own ChatGPT/Codex subscription instead of an API key
+(on your own machine only; a personal plan must not serve other players):
+
+1. Install the Codex CLI and log in once: `npm i -g @openai/codex`, then
+   `codex login`.
+2. Start the bridge from the project folder and leave it running:
+   `python3 _tools/codex_bridge.py` (listens on `127.0.0.1:8788`, model
+   `gpt-6-luna`; `BRIDGE_MODEL=...` to change it, `BRIDGE_DEBUG=1` to dump
+   requests).
+3. In `.env`: `AI_PROVIDER=codex`, `CODEX_KEY=local`, `CODEX_MODEL=gpt-6-luna`.
+4. Run the game: `godot4 --path .` (or `godot4 --path . -- --noflavor` to
+   skip the daily newspaper rewrites and save calls).
+
+Each order is one `codex exec` call: 10–30 s and roughly 15k tokens of your
+plan. `_tools/claude_bridge.py` does the same for a Claude Code login
+(`claude` CLI; port 8787, `AI_PROVIDER=claudecode`, `CLAUDECODE_KEY=local`,
+`CLAUDECODE_MODEL=haiku`).
+
 Browser builds have no environment to read, so the deployed version goes
 through `proxy/worker.js`, which holds the key on Cloudflare. It speaks to
 either gateway — `wrangler secret put GROQ_API_KEY` is all that is needed to
@@ -132,9 +200,13 @@ bring one along for a few hours (**wait here** sends them back to their day). An
 Planning an order goes to the model and can take a while (seconds on a fast
 gateway, up to a minute or two on a slow one). While it does, the person you
 spoke to stops what they were doing, turns to you and shows a "• • •" badge
-over their head; nothing in their day pulls them away. A second order said
+over their head, with what they are at and for how long on their tag and on
+the crew card top left; nothing in their day pulls them away, and you are
+free to walk off and give the others orders meanwhile. A second order said
 while they are still thinking is not lost: they tell you they are still
-working out the first. If the model never answers (timeout or error) they say
+working out the first. A correction (`actually, make it a barn`, `no, bigger`)
+replaces the pending order instead: the reply already on its way is dropped
+and the corrected order is planned. If the model never answers (timeout or error) they say
 so and fall back to the plain version of the job, or ask you to say it again.
 An order you give in person always comes before their morning routine.
 
@@ -219,7 +291,10 @@ Pass these after `--`, e.g. `godot4 --path . -- --seed=7 --nofar`:
 | `--seed=N`     | fix the world seed                                   |
 | `--windowed`   | start in a window instead of fullscreen              |
 | `--quality=X`  | `low`, `medium`, `high` or `ultra` for one run       |
-| `--provider=X` | force `groq` or `opencode` for one run               |
+| `--provider=X` | force a provider (`codex`, `groq`, ...) for one run  |
+| `--offline`    | no model at all: the built-in plan library           |
+| `--realmtest=ux` | offline checks: corrections, tools vs prompt, sickness grace, rank goals |
+| `--realmtest=tutorial` | the guided first day and starter quests     |
 | `--fresh`      | ignore the save and start a new town                 |
 | `--nosave`     | never write the save                                 |
 | `--savetest`   | save, reload the scene, check it all came back       |
