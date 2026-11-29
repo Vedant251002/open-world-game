@@ -327,6 +327,11 @@ func _finish_body(body: Dictionary, tokens: int) -> void:
 	if provider == "groq" and str(body.get("model", model)).find("gpt-oss") >= 0 \
 			and tokens <= TALK_TOKENS:
 		body["reasoning_effort"] = "low"
+	# Qwen 3.8 on Groq thinks by default. Measured: with "none" it returns
+	# schema-valid JSON in ~0.4 s and still refuses impossible orders, so a
+	# villager never needs the thinking pass.
+	if provider == "groq" and str(body.get("model", model)).find("qwen") >= 0:
+		body["reasoning_effort"] = "none"
 
 
 ## Where a request goes, and with what on it.
@@ -839,8 +844,10 @@ func _request(instruction: String, mem: WorkerMemory, plot: Plot, ctx: Dictionar
 		clock: GameClock, town: Town, key: String, attempt: int, repair: String) -> void:
 	var sys := Prompt.system(mem, ctx, true)
 	var usr := Prompt.user(instruction, mem, plot, ctx, clock, town)
+	if bool(ctx.get("asked_once", false)):
+		usr += "\n\nYou already asked your employer about this order and their answer is in brackets above. Do not ask again: decide anything still open yourself, build it, and say what you decided."
 	if repair != "":
-		usr += "\n\nYour previous reply could not be used: %s\nReturn corrected JSON only." % repair
+		usr += "\n\nYour previous reply could not be used: %s\nAnswer again by calling the right tool." % repair
 
 	var http := HTTPRequest.new()
 	http.timeout = TIMEOUT
@@ -881,7 +888,12 @@ func _request(instruction: String, mem: WorkerMemory, plot: Plot, ctx: Dictionar
 	if role != null and role.id != "builder":
 		for c: String in role.ready_capabilities():
 			allowed.append(c)
-	body["tools"] = PlanSchema.tools_for(int(ctx.get("tier", 1)), allowed)
+	var tools := PlanSchema.tools_for(int(ctx.get("tier", 1)), allowed)
+	if bool(ctx.get("asked_once", false)):
+		# One clarifying question per order: the answer is in the instruction.
+		tools = tools.filter(func(t: Dictionary) -> bool:
+			return str((t.get("function", {}) as Dictionary).get("name", "")) != "ask")
+	body["tools"] = tools
 	body["tool_choice"] = "required"
 	var payload := JSON.stringify(body)
 	_log("request", mem.worker_id, instruction, sys + "\n\n---\n\n" + usr)
@@ -963,7 +975,25 @@ func _on_reply(result: int, code: int, body: PackedByteArray, instruction: Strin
 
 	var calls := _tool_calls(raw)
 	var parsed := PlanSchema.from_tool_calls(calls) if not calls.is_empty() else _extract(raw)
+	if str(parsed.get("kind", "")) == "question" and bool(ctx.get("asked_once", false)) \
+			and attempt == 0:
+		retries += 1
+		_request(instruction, mem, plot, ctx, clock, town, key, 1,
+			"you asked again, but you have already had your one question answered. Build it now and decide the rest yourself.")
+		return
 	if str(parsed.get("kind", "")) == "talk":
+		# A plain building order ("build a small bakery") answered with words
+		# and no work and no question is nearly always the model losing its
+		# footing ("the building tools aren't available here"), not the
+		# character declining. One more go with that pointed out; a second
+		# talk reply is taken as the answer.
+		if attempt == 0 and _clear_build_order(instruction, ctx):
+			retries += 1
+			_log("retry", mem.worker_id, instruction, "talk on a clear build order: "
+				+ str(parsed.get("worker_line", "")))
+			_request(instruction, mem, plot, ctx, clock, town, key, 1,
+				"they gave you a clear building job and you only talked. If you can build it, call build now (with a brief); if it truly cannot be done, call reply and say why in a sentence.")
+			return
 		_busy.erase(mem.worker_id)
 		plan_ready.emit(mem.worker_id, parsed)
 		return
@@ -993,6 +1023,24 @@ func _on_reply(result: int, code: int, body: PackedByteArray, instruction: Strin
 	if key != "":
 		ArchetypeLibrary.store(key, parsed)
 	plan_ready.emit(mem.worker_id, parsed)
+
+
+## A sentence that names a building to put up, said to someone who can build.
+func _clear_build_order(instruction: String, ctx: Dictionary) -> bool:
+	if ArchetypeLibrary.named_archetype(instruction) == "":
+		return false
+	var t := instruction.to_lower()
+	var verb := false
+	for w: String in ["build", "put up", "make", "raise", "construct", "bana", "banao", "bana do"]:
+		if t.find(w) >= 0:
+			verb = true
+			break
+	if not verb:
+		return false
+	var role: Role = ctx.get("role", null)
+	if role != null and role.id != "builder":
+		return Steps.capability_of("build") in role.ready_capabilities()
+	return true
 
 
 func _offline_answer(instruction: String, mem: WorkerMemory, plot: Plot,

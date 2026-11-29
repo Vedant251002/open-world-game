@@ -386,6 +386,10 @@ func _on_talk(w: Worker) -> void:
 func _ask_llm(made: Array[Dictionary], day: int) -> void:
 	if llm == null or not llm.available() or _asked_day == day:
 		return
+	# Dev runs on a metered model: the daily flavour rewrite is skipped so the
+	# budget goes on the orders being tested. Stock text is used instead.
+	if "--noflavor" in OS.get_cmdline_user_args():
+		return
 	_asked_day = day
 	var lines: Array[String] = []
 	for r: Dictionary in made:

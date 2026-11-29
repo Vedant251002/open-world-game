@@ -190,6 +190,13 @@ func _process(delta: float) -> void:
 			_status = "?"
 		elif worker.state == Worker.State.REPORTING:
 			_status = "!"
+	# Thinking outranks everything else on the badge, and animates every frame:
+	# the model is answering something the player just said to this person.
+	var thinking := worker.awaiting_ai
+	if thinking:
+		_status = ["\u2022", "\u2022\u2009\u2022", "\u2022\u2009\u2022\u2009\u2022"][int(Time.get_ticks_msec() / 380) % 3]
+	elif _status.begins_with("\u2022"):
+		_status = ""
 	var d := cam.global_position.distance_to(global_position)
 	_focus = move_toward(_focus, 1.0 if focused else 0.0, delta * 8.0)
 	# Constant screen size across the working range; the floor stops it
@@ -206,7 +213,7 @@ func _process(delta: float) -> void:
 	_name.visible = shown
 	_role.visible = shown and _role.text != ""
 	var bubble_up: bool = worker.bubble != null and worker.bubble.visible
-	var badge := shown and _status != "" and not bubble_up
+	var badge := shown and _status != "" and (not bubble_up or thinking)
 	var task := shown and _task.text != "" and not bubble_up
 	_task.visible = task
 	var bar := task and _task_progress >= 0.0
@@ -243,6 +250,8 @@ func _process(delta: float) -> void:
 		_glyph.position.y = badge_y + bob
 		_badge.modulate = Color(1, 1, 1, a)
 		var gc := Color("#ffe08a") if _status == "?" else Color("#b9f0b0")
+		if thinking:
+			gc = Color("#9fd4ff")
 		_glyph.modulate = Color(gc, a)
 		_glyph.text = _status
 

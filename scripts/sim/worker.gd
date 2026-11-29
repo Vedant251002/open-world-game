@@ -23,6 +23,68 @@ signal step_done(worker: Worker)
 
 enum State { IDLE, WALKING, GATHERING, BUILDING, REPORTING, ASKING }
 
+## True while the model is still answering something said to this worker (an
+## order or a line of talk). Set every frame by the Dispatcher. While it is up
+## the worker stands, turns to whoever spoke, and the tag over his head shows
+## a thinking badge: a reply that takes five seconds then reads as a man
+## considering the question, not as one who ignored it and walked off.
+var awaiting_ai := false
+var await_face: Node3D = null
+var await_since_ms := 0
+## Past this the worker moves on regardless, so a hung request can never
+## freeze anybody for good. The request itself still lands when it lands.
+## Longer than LLM.TIMEOUT (90 s) plus its one retry, because a slow model is
+## an accepted trade-off: the worker standing there "preparing the task" for
+## a minute or two is the intended look, and the timeout itself ends the wait.
+const AWAIT_HOLD_MS := 200000
+
+
+## Called the moment an order or a line goes to the model, not a frame later:
+## the day's routine ticks on its own timer and used to send the worker off to
+## bed or into a shop in the gap, which is how an order came back to a worker
+## who was "on his way somewhere" and refused it.
+func begin_awaiting(face_to: Node3D) -> void:
+	if not awaiting_ai:
+		await_since_ms = Time.get_ticks_msec()
+	awaiting_ai = true
+	await_face = face_to
+
+
+## Standing still for the model right now (the flag, inside the hold cap).
+func holding_for_ai() -> bool:
+	return awaiting_ai and Time.get_ticks_msec() - await_since_ms < AWAIT_HOLD_MS
+
+
+## A walk of their own — a stroll, the day's routine taking them to work or
+## home — rather than a job. A player's order always takes precedence.
+func on_ambient_walk() -> bool:
+	return state == State.WALKING and _after_arrival == "idle"
+
+
+## The walk home to report a finished job, or standing about with the news.
+## The job itself is over and the "it is finished" line has been said, so
+## somebody you walk up to with the next order takes it rather than telling
+## you they are "in the middle of something" all the way home.
+func reporting_only() -> bool:
+	if job_patch != null or job_quarry != null or job_craft != null \
+			or job_field != null or not job_stock.is_empty() or not job_errand.is_empty():
+		return false
+	if state == State.REPORTING:
+		return true
+	return state == State.WALKING and _after_arrival == "report"
+
+
+## Drops a stroll or a report walk for an order given in person.
+func yield_to_order() -> void:
+	if on_ambient_walk():
+		stop_wandering()
+	elif reporting_only():
+		_path = PackedVector3Array()
+		_path_i = 0
+		_after_arrival = ""
+		state = State.IDLE
+		velocity = Vector3.ZERO
+
 const WALK_SPEED := 2.6
 const HURRY_SPEED := 4.1
 const ARRIVE_DIST := 1.1
@@ -392,6 +454,12 @@ func display_name() -> String:
 func free_for_life() -> bool:
 	if sleeping or engaged or _holding or pondering != "" or pending_question != "":
 		return false
+	if is_following():
+		return false
+	# Waiting on the model for something the player said: not free for the
+	# day's routine, or they would walk off (or go to bed) mid-thought.
+	if holding_for_ai():
+		return false
 	if state == State.IDLE:
 		return true
 	return state == State.WALKING and _after_arrival == "idle"
@@ -682,6 +750,9 @@ const STEP_UP_M := 0.7
 
 func _physics_process(delta: float) -> void:
 	if indoors != null:
+		if holding_for_ai():
+			# Indoors too: no pottering across the kitchen while thinking.
+			_in_route = PackedVector3Array()
 		_indoor_tick(delta)
 		_tick_state(delta)
 		return
@@ -703,6 +774,14 @@ func _physics_process(delta: float) -> void:
 		velocity.y = 0.0
 
 	var planar := 0.0
+	if holding_for_ai():
+		velocity.x = move_toward(velocity.x, 0.0, 18.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 18.0 * delta)
+		if await_face != null and is_instance_valid(await_face):
+			face(await_face.global_position)
+		move_and_slide()
+		_update_attention(delta)
+		return
 	if not _path.is_empty():
 		planar = _follow_path(delta)
 	elif _tags_along():
@@ -974,8 +1053,38 @@ func _unwedge() -> void:
 ## worker, and being asked a question is a conversation you are standing in.
 ## Nobody trails the player any more: between jobs the crew live their own
 ## day like every other villager (_tick_idle), and only an order redirects them.
+##
+## The one exception is being asked: "follow me" sets following_until, and
+## until then (or "wait here", or a job) they fall in behind the player.
+## Without it "follow me" answered "I am right here." and then stayed put.
 func _tags_along() -> bool:
-	return false
+	return is_following() and state == State.IDLE and not _holding
+
+
+## Game hour (day * 24 + hour) until which "follow me" holds.
+var following_until := -1.0
+## How long one "follow me" lasts, in game hours, before they go back to
+## their own day. A player who forgets they asked is not trailed for a week.
+const FOLLOW_HOURS := 6.0
+
+
+func is_following() -> bool:
+	if employer == null or following_until < 0.0 or clock == null:
+		return false
+	return clock.day * 24.0 + clock.hour < following_until
+
+
+func start_following(who: Node3D) -> void:
+	employer = who
+	following_until = clock.day * 24.0 + clock.hour + FOLLOW_HOURS
+	stop_wandering()
+	if indoors != null:
+		leave_building()
+	seed_follow(who.global_position)
+
+
+func stop_following() -> void:
+	following_until = -1.0
 
 
 ## Direct steering rather than a path. Following happens at three metres and
@@ -2163,6 +2272,10 @@ func status_text() -> String:
 		return "asleep"
 	if engaged:
 		return "talking"
+	# Waiting on the model for the player's order: the plan is being drawn up.
+	# "idle" here read as the order having been ignored.
+	if holding_for_ai() and pending_question == "":
+		return "thinking over your order" if await_face != null else "thinking over the day's work"
 	# Said before the state machine gets a look in, because during the wait the
 	# state is IDLE or WALKING and neither of those words is true: they have
 	# your order, they are on it, and the plan is what has not arrived yet.
@@ -2230,6 +2343,21 @@ func _say(line: String, kind: String) -> void:
 
 func speak(line: String, kind: String = "talk") -> void:
 	_say(line, kind)
+
+
+## Something said about their own state ("I am burning up", "on my feet
+## again") rather than to the player. Into the conversation log only from
+## the crew or from somebody standing near the player; anybody else says it
+## over their head. An outbreak used to put twenty "I am burning up" lines
+## in a row into the log, burying whatever the crew had just said.
+const REMARK_NEAR_M := 14.0
+func remark(line: String, kind: String = "talk") -> void:
+	var near := player != null and is_instance_valid(player) \
+		and global_position.distance_to(player.global_position) < REMARK_NEAR_M
+	if hired or near:
+		_say(line, kind)
+	else:
+		say_aloud(line)
 
 
 ## Over their head only, not in the subtitles: the "…" of somebody about to

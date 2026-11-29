@@ -125,7 +125,18 @@ until there is one), and brings in whatever is ripe each morning. Ask one of the
 trade and they will tell you it is not their job. Ask Tobias instead, hire
 somebody from the street, or give them a new job with **hire you as a
 builder**. None of them follows you about; walk over to talk, or say **follow me** to
-bring one along. Anybody you hire from the street still falls in behind you.
+bring one along for a few hours (**wait here** sends them back to their day). Anybody you hire from the street still falls in behind you.
+
+## Waiting for an answer
+
+Planning an order goes to the model and can take a while (seconds on a fast
+gateway, up to a minute or two on a slow one). While it does, the person you
+spoke to stops what they were doing, turns to you and shows a "• • •" badge
+over their head; nothing in their day pulls them away. A second order said
+while they are still thinking is not lost: they tell you they are still
+working out the first. If the model never answers (timeout or error) they say
+so and fall back to the plain version of the job, or ask you to say it again.
+An order you give in person always comes before their morning routine.
 
 ## Talking to people
 
@@ -213,6 +224,9 @@ Pass these after `--`, e.g. `godot4 --path . -- --seed=7 --nofar`:
 | `--nosave`     | never write the save                                 |
 | `--savetest`   | save, reload the scene, check it all came back       |
 | `--roletest`   | hire, define jobs, run the trades, check refusals    |
+| `--aitest`     | the live AI order loop: plan, question, answer, build |
+| `--playsession`| scripted player session against the live AI (`--only=1,3`) |
+| `--noflavor`   | skip the daily newspaper/request rewrites by the model |
 | `--nofar`      | skip the far-terrain horizon mesh                    |
 | `--nostream`   | freeze chunk streaming                               |
 | `--buildtest`  | drop the acceptance buildings onto real plots        |

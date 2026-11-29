@@ -33,6 +33,15 @@ var _assumptions: Array = []
 var _fails: Array[String] = []
 var _phase := 0
 var _instruction := "build a small bakery with a big window facing the street"
+## Whose reply this phase is waiting for.
+var _target := "mira"
+var _built_before := 0
+## The clock runs at 90x so a building finishes inside the test, but only
+## while nobody is waiting on the model. At 90x a 10 s call is fifteen game
+## hours: night falls, the crew go to bed, a sickness comes and goes, and the
+## order then lands on a town the prompt did not describe. A player waits at
+## 1x, so that is what the wait is tested at.
+const FAST := 90.0
 
 const VAGUE := "put something useful up over there"
 const ANSWER := "a workshop, timber walls, and keep it small"
@@ -44,20 +53,29 @@ func begin(instruction: String) -> void:
 	crew.get_worker("mira").role = crew.roles.get_role("builder")
 	if instruction != "":
 		_instruction = instruction
-	dispatch.llm.plan_ready.connect(func(_id: String, plan: Dictionary) -> void:
-		_plan = plan)
+	# Every signal is filtered to the worker this phase is about. The town
+	# runs on around the test -- Ren's morning harvest, a foreman's goal --
+	# and an unfiltered refusal from Ren ("no field") used to be reported as
+	# the validator refusing Mira's bakery, with Mira's "question" empty.
+	dispatch.llm.plan_ready.connect(func(id: String, plan: Dictionary) -> void:
+		if id == _target:
+			_plan = plan)
 	# A question only ever comes out of a reply the model actually sent — the
 	# offline library never asks anything — so it counts as reaching the model
 	# just as much as a plan does.
-	dispatch.llm.question_ready.connect(func(_id: String, q: String, _l: String) -> void:
-		_question = q
-		_reached_model += 1)
-	dispatch.llm.failed.connect(func(_id: String, why: String) -> void:
-		_error = why)
-	dispatch.plan_accepted.connect(func(_w: Worker, a: Array) -> void:
-		_assumptions = a)
-	dispatch.refused.connect(func(_w: Worker, err: Dictionary) -> void:
-		_refusal = str(err.get("code", "refused")))
+	dispatch.llm.question_ready.connect(func(id: String, q: String, _l: String) -> void:
+		if id == _target:
+			_question = q
+			_reached_model += 1)
+	dispatch.llm.failed.connect(func(id: String, why: String) -> void:
+		if id == _target:
+			_error = why)
+	dispatch.plan_accepted.connect(func(w: Worker, a: Array) -> void:
+		if w.memory.worker_id == _target:
+			_assumptions = a)
+	dispatch.refused.connect(func(w: Worker, err: Dictionary) -> void:
+		if w.memory.worker_id == _target:
+			_refusal = str(err.get("code", "refused")))
 	crew.worker_spoke.connect(func(w: Worker, line: String, kind: String) -> void:
 		print("[ai]   %s (%s): %s" % [w.display_name(), kind, line]))
 	set_process(true)
@@ -69,7 +87,7 @@ func _process(delta: float) -> void:
 		if world.busy() and _wait < 15.0:
 			return
 		_armed = true
-		clock.speed = 90.0
+		clock.speed = FAST
 		print("[ai] provider: %s" % dispatch.describe_ai())
 		if not dispatch.ai_online():
 			_fails.append("no API key, or --offline: there is nothing live to test")
@@ -77,8 +95,12 @@ func _process(delta: float) -> void:
 		return
 
 	_t += delta
+	var thinking := dispatch.llm.busy_for(_target) or dispatch._open.has(_target) \
+		and crew.get_worker(_target).pending_question == ""
+	clock.speed = 1.0 if thinking else FAST
 	match _phase:
 		0:
+			_built_before = town.buildings.size()
 			print("[ai] Mira <- \"%s\"" % _instruction)
 			dispatch.instruct(crew.get_worker("mira"), _instruction)
 			_phase = 1
@@ -103,7 +125,7 @@ func _process(delta: float) -> void:
 						% [_refusal, crew.get_worker("mira").pending_question])
 				_phase = 3
 				_t = 0.0
-			elif not town.buildings.is_empty():
+			elif town.buildings.size() > _built_before:
 				# Registered means the shell is finished. She is still walking
 				# home to report, which is part of the loop but not part of
 				# whether the AI path worked.
@@ -119,6 +141,7 @@ func _process(delta: float) -> void:
 			# answers. Tobias checks before nearly every job, so a vague word to
 			# him is the reliable way to reach it.
 			print("[ai] Tobias <- \"%s\"" % VAGUE)
+			_target = "tobias"
 			_question = ""
 			_refusal = ""
 			_plan = {}
@@ -169,6 +192,12 @@ func _report_reply() -> void:
 		print("[ai] the model asked back: %s" % _question)
 		return
 
+	if str(_plan.get("kind", "")) == "talk":
+		if str(_plan.get("source", "")) == "model":
+			_reached_model += 1
+		_fails.append("a clear build order came back as talk, not a plan: \"%s\""
+			% str(_plan.get("worker_line", "")))
+		return
 	# Read the assumptions off the plan itself, not off plan_accepted: a plan the
 	# validator turns down never reaches that signal, and its assumptions are
 	# still the thing pillar P3 is about.
@@ -188,6 +217,14 @@ func _report_reply() -> void:
 			source, "no error reported" if _error == "" else _error])
 
 	var spec: Dictionary = _plan.get("spec", {})
+	# A tool plan carries a build step with a brief; the spec is designed
+	# from it later, so print the brief instead of a row of "?".
+	for st: Variant in Steps.normalise(_plan):
+		if st is Dictionary and str((st as Dictionary).get("do", "")) == "build":
+			if spec.is_empty() and (st as Dictionary).get("spec", null) is Dictionary:
+				spec = (st as Dictionary)["spec"]
+			if (st as Dictionary).has("brief"):
+				print("[ai] build brief: %s" % str((st as Dictionary)["brief"]))
 	print("[ai] archetype %s, %s stories, footprint %s, roof %s" % [
 		str(spec.get("archetype", "?")), str(spec.get("stories", "?")),
 		str(spec.get("footprint", "?")), str(spec.get("roof", "?"))])
@@ -206,10 +243,11 @@ func _report_reply() -> void:
 
 
 func _check_built() -> void:
-	if town.buildings.is_empty():
+	# The founding town already has buildings; the new one is the last.
+	if town.buildings.size() <= _built_before:
 		_fails.append("nothing was ever registered as built")
 		return
-	var rec: Dictionary = town.buildings[0]
+	var rec: Dictionary = town.buildings[town.buildings.size() - 1]
 	var patch: VoxelPatch = rec["patch"]
 	var fr: Rect2i = patch.footprint
 	var cx := fr.position.x + fr.size.x / 2

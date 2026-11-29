@@ -615,6 +615,10 @@ func _notice(f: Dictionary) -> String:
 func _maybe_rewrite(issue: Dictionary) -> void:
 	if llm == null or not llm.available() or _asked_day == int(issue["day"]):
 		return
+	# Dev runs on a metered model: the daily flavour rewrite is skipped so the
+	# budget goes on the orders being tested. Stock text is used instead.
+	if "--noflavor" in OS.get_cmdline_user_args():
+		return
 	_asked_day = int(issue["day"])
 	var items: Array[String] = []
 	for it: Dictionary in issue["items"]:

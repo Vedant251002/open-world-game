@@ -31,3 +31,7 @@ __pycache__/
 
 # Scratch capture from the web/desktop texture comparison
 _web512/
+
+# Local key backups and bridge logs
+.env.bak*
+_tools/*.log

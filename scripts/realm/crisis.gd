@@ -606,12 +606,23 @@ func _on_died(_c: Variant) -> void:
 
 # --------------------------------------------------------------- the day / hour
 
+## Real seconds between reminder shouts for one crisis, whatever the clock
+## speed. Game hours alone made it a shout every second and a half at the
+## test harness's 90x, and a minute apart in play was still a wall of the same
+## two lines in the log; the banner carries the state in between.
+const REMIND_REAL_S := 90.0
+var _last_shout_ms: Dictionary = {}
+var _last_line: Dictionary = {}
+
+
 func _hourly() -> void:
 	_mend_roofs()
 	# A reminder shout every couple of hours while it lasts.
+	var now := Time.get_ticks_msec()
 	for k: String in active:
 		var last := float(_last_shout.get(k, -100.0))
-		if _abs_hour() - last >= 2.0:
+		var last_ms := int(_last_shout_ms.get(k, -1000000))
+		if _abs_hour() - last >= 2.0 and now - last_ms >= int(REMIND_REAL_S * 1000.0):
 			_shout(k, "going")
 
 
@@ -648,6 +659,7 @@ func _shout(key: String, what: String, finished: Dictionary = {}) -> void:
 	if c.is_empty():
 		return
 	_last_shout[key] = _abs_hour()
+	_last_shout_ms[key] = Time.get_ticks_msec()
 	var pos: Vector3 = c["data"].get("pos", realm.village.well_pos)
 	var who := _nearest_voice(pos)
 	if who == null:
@@ -655,14 +667,26 @@ func _shout(key: String, what: String, finished: Dictionary = {}) -> void:
 	var lines := _lines_for(str(c["kind"]), what, c["data"])
 	if lines.is_empty():
 		return
-	who.speak(lines[_rng.randi() % lines.size()], "refuse" if what in ["begin", "going"] else "done")
+	# Not the same line twice running for one crisis.
+	var pick := lines[_rng.randi() % lines.size()]
+	if lines.size() > 1 and pick == str(_last_line.get(key, "")):
+		pick = lines[(lines.find(pick) + 1) % lines.size()]
+	_last_line[key] = pick
+	# The alarm and the outcome are news and go in the log. The reminders in
+	# between are the street talking: over heads only, never in the player's
+	# conversation log, and never with the "refuse" colour, which made a
+	# villager look as though they had turned the player's order down.
+	if what == "going":
+		who.say_aloud(pick)
+	else:
+		who.remark(pick, "talk" if what == "begin" else "done")
 	# A second voice for the alarm itself.
 	if what == "begin":
 		var second := _nearest_voice(pos, who)
 		if second != null:
 			var echoes := _lines_for(str(c["kind"]), "echo", c["data"])
 			if not echoes.is_empty():
-				second.speak(echoes[_rng.randi() % echoes.size()], "refuse")
+				second.say_aloud(echoes[_rng.randi() % echoes.size()])
 
 
 func _nearest_voice(pos: Vector3, skip: Worker = null) -> Worker:
@@ -672,6 +696,10 @@ func _nearest_voice(pos: Vector3, skip: Worker = null) -> Worker:
 		return null
 	for w: Worker in realm.crew.workers:
 		if not is_instance_valid(w) or w == skip:
+			continue
+		# Not somebody the player is waiting on: their bubble is about to
+		# carry the answer to an order, or a question the player must read.
+		if w.awaiting_ai or w.pending_question != "":
 			continue
 		var d := w.global_position.distance_to(pos)
 		if d < best_d:

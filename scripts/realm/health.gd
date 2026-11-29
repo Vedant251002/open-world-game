@@ -46,7 +46,7 @@ func infect(w: Worker, illness: String) -> void:
 	if w == null or not ILLS.has(illness) or sick.has(w.memory.worker_id):
 		return
 	sick[w.memory.worker_id] = {"illness": illness, "since_day": realm.clock.day, "severity": 1.0}
-	w.speak("I am %s." % str(ILLS[illness]["line"]))
+	w.remark("I am %s." % str(ILLS[illness]["line"]))
 	realm.note("health", "%s came down with %s." % [w.display_name(), illness])
 
 
@@ -142,7 +142,7 @@ func on_day(day: int) -> void:
 		if days >= int(spec["days"]):
 			sick.erase(wid)
 			bedridden.erase(wid)
-			w2.speak("On my feet again.")
+			w2.remark("On my feet again.")
 			realm.note("health", "%s got over the %s." % [w2.display_name(), rec["illness"]])
 			continue
 		w2.health -= float(spec["drain"]) * float(rec["severity"])

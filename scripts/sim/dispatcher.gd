@@ -216,6 +216,15 @@ func describe_ai() -> String:
 
 
 func instruct(worker: Worker, instruction: String) -> void:
+	# "Tobias, build a hut": the name is who it is said to, not part of the
+	# order. Left in, it reached the keyword routes and the planner as words.
+	if worker != null:
+		var lead := worker.display_name().to_lower()
+		var low := instruction.strip_edges().to_lower()
+		for sep: String in [",", ":", " -", "!"]:
+			if low.begins_with(lead + sep):
+				instruction = instruction.strip_edges().substr(lead.length() + sep.length()).strip_edges()
+				break
 	# Somebody asleep is woken by being spoken to, whatever it is.
 	if worker != null and worker.sleeping:
 		_wake(worker)
@@ -245,7 +254,11 @@ func instruct(worker: Worker, instruction: String) -> void:
 	# Being told they got it wrong, or what you like. Learned first, whatever
 	# else the sentence asks for: "no, thatch — build it again" both teaches
 	# and orders, and the order that follows is planned knowing it.
-	if _try_critique(worker, instruction):
+	# Not for an answer to the worker's own question: answer() has already
+	# learned the preference from it, and "(a workshop, timber walls)" read as
+	# a bare preference ended the order at "Noted: they want timber walls."
+	# with nothing planned.
+	if not _answering and _try_critique(worker, instruction):
 		return
 
 	# Taking somebody on, letting them go, or writing a job up. These are about
@@ -265,14 +278,49 @@ func instruct(worker: Worker, instruction: String) -> void:
 		return
 
 	if _open.has(worker.memory.worker_id):
+		# A morning or goal order arriving while the player's own order is
+		# still being thought through just waits for another day.
+		if _routine_call:
+			return
+		var open_job: Dictionary = _open[worker.memory.worker_id]
+		# Waiting on the player's answer, and the player has moved on to a
+		# different order: that order replaces the question. "Give me a
+		# moment, I am still working out..." was said here to a worker who
+		# was in fact waiting on the player.
+		if worker.pending_question != "" and not llm.busy_for(worker.memory.worker_id):
+			_open.erase(worker.memory.worker_id)
+			if open_job.get("plot", null) != null:
+				(open_job["plot"] as Plot).reserved = false
+			worker.resolve_question()
+			worker.stop_thinking()
+			instruct(worker, instruction)
+			return
+		# Still thinking about the morning's routine: the player's order is
+		# kept and goes next, the moment that reply lands, ahead of the
+		# routine itself (which gives way to it in _yield_routine).
+		if bool(open_job.get("routine", false)):
+			open_job["queued"] = instruction
+			worker.speak("Right. Let me just finish thinking this through, and then that comes first.", "talk")
+			return
+		# Said by the worker, not only on the status line: the player is
+		# looking at them, and a second order silently dropped reads as the
+		# game ignoring them. The first order is kept, never overwritten.
+		var pending := str((_open[worker.memory.worker_id] as Dictionary).get("instruction", ""))
+		worker.speak("Give me a moment — I am still working out \"%s\"." % pending.left(60), "talk")
 		status.emit("%s is still thinking." % worker.display_name())
 		return
 	# A stroll of their own is not work. Without this an order given to
 	# somebody wandering about between jobs was refused as "busy — walking".
-	# Somebody following you is left walking: that is their catching up, not
-	# a stroll, and stopping them left the crew standing about mid-follow.
-	if worker.employer == null:
-		worker.stop_wandering()
+	# The day's routine walks (to work, home, the tavern) are the same kind of
+	# walk and are stopped too. Somebody following you is left walking: that
+	# is their catching up, and the follow resumes on its own after the job.
+	if worker.employer == null or worker.on_ambient_walk() or worker.reporting_only():
+		worker.yield_to_order()
+	# A routine the player did not ask for just now — the every-morning job,
+	# or one handed down by a foreman's goal — gives way to an order the
+	# player is giving in person. The player's word comes first.
+	if worker.busy() and not _routine_call:
+		_yield_routine(worker)
 	if worker.busy():
 		converse(worker, instruction,
 			"You are busy — %s — and cannot take anything new on until that is done. Say so in your own way." % worker.status_text(),
@@ -308,7 +356,22 @@ func instruct(worker: Worker, instruction: String) -> void:
 	if realm != null and realm.handle(worker, instruction):
 		return
 
-	var plot := _choose_plot(worker)
+	# "Build a bakery" to the shopkeeper. Her tools are filtered to her trade,
+	# so the model was sent an order it had no tool for and answered with
+	# the plumbing ("I don't have the town-building tool here, could you
+	# resend the order?"). It is the same refusal every time; say it here,
+	# with who to ask instead, and spend no call on it.
+	if _out_of_trade_build(worker, instruction):
+		var line := "Building is not my trade — I was taken on as a %s." % worker.role.name
+		for o: Worker in crew.hired():
+			if o != worker and o.role != null and o.role.can(Steps.capability_of("build")):
+				line += " Ask %s; that is their line of work." % o.display_name()
+				break
+		worker.speak(line, "refuse")
+		refused.emit(worker, Validator.error("outside_role", line, Steps.capability_of("build")))
+		return
+
+	var plot := _choose_plot(worker, instruction)
 	if plot != null:
 		plot.reserved = true
 	else:
@@ -323,7 +386,25 @@ func instruct(worker: Worker, instruction: String) -> void:
 			return
 	_open[worker.memory.worker_id] = {
 		"worker": worker, "instruction": instruction, "plot": plot,
+		"since_ms": Time.get_ticks_msec(), "routine": _routine_call,
+		"answered": _answering,
 	}
+	# Stops and turns to the player now, before the routine's next tick can
+	# send them anywhere, and shows the thinking badge for the whole wait.
+	worker.begin_awaiting(null if _routine_call else player)
+	# The morning's routine ("work a shift at the store each day") is the
+	# same errand every day. The plan library has it exactly; asking the
+	# model each dawn cost a call per worker per day, and the model read
+	# "each day" as being asked to set up a standing order, and asked the
+	# player about it.
+	if _routine_call and _from_morning.has(worker.memory.worker_id):
+		var lib := ArchetypeLibrary.fallback(instruction, worker.memory, plot, town.tier)
+		if not lib.is_empty() and str(lib.get("kind", "plan")) != "talk":
+			lib["source"] = "library"
+			_on_plan_ready(worker.memory.worker_id, lib)
+			if not _open.has(worker.memory.worker_id):
+				worker.awaiting_ai = false
+			return
 	# One question to the classifier first, if it will take it. It answers in
 	# a fraction of a second or not at all, so nothing is said out loud and
 	# nobody is sent walking until it has either produced the step or stood
@@ -332,6 +413,53 @@ func instruct(worker: Worker, instruction: String) -> void:
 			and quick.submit(instruction, worker.memory.worker_id, _quick_labels(worker)):
 		return
 	_ask_model(worker, instruction, plot)
+	# Answered inside the call (cache, offline library): nothing to wait for.
+	if not _open.has(worker.memory.worker_id):
+		worker.awaiting_ai = false
+
+
+## True while the morning queue or a foreman's goal is the one giving the
+## order, so instruct() can tell routine from the player speaking in person.
+var _routine_call := false
+## True while answer() re-runs the order with the player's answer in it.
+var _answering := false
+
+
+## Who is waiting on the model for something the player said to them: an
+## order still being planned (_open) or a line of talk not yet back
+## (_talk_ctx). Mirrored onto each worker so the body can stand still and the
+## name tag can show it is thinking. Cheap: a town is a few dozen people.
+var _awaiting_ids: Dictionary = {}
+
+
+func _sync_awaiting() -> void:
+	var now: Dictionary = {}
+	for id: String in _open.keys():
+		var ow: Variant = (_open[id] as Dictionary).get("worker")
+		# Asking the player something is not thinking: the badge is "?" and
+		# the ball is in the player's court.
+		if ow is Worker and is_instance_valid(ow) and (ow as Worker).pending_question != "":
+			continue
+		now[id] = true
+	for tag: String in _talk_ctx.keys():
+		var w: Variant = (_talk_ctx[tag] as Dictionary).get("worker")
+		if w is Worker and is_instance_valid(w):
+			now[(w as Worker).memory.worker_id] = true
+	# Every worker, not just last frame's set: begin_awaiting() raises the
+	# flag directly, and a reply that lands inside the same call (the offline
+	# library, the cache) would otherwise leave it up for good.
+	if crew != null:
+		for w2: Worker in crew.workers:
+			if is_instance_valid(w2) and w2.awaiting_ai \
+					and not now.has(w2.memory.worker_id):
+				w2.awaiting_ai = false
+	for id: String in now.keys():
+		var w3 := crew.get_worker(id) if crew != null else null
+		if w3 == null:
+			continue
+		if not w3.awaiting_ai:
+			w3.begin_awaiting(player)
+	_awaiting_ids = now
 
 
 ## Chat: words, and nothing else.
@@ -372,7 +500,15 @@ func chat(worker: Worker, said: String) -> void:
 ## walk to an empty plot was the model being asked to plan a building out of
 ## a sentence that was not one.
 func _ask_model(worker: Worker, instruction: String, plot: Plot) -> void:
-	llm.submit(instruction, worker.memory, plot, _ctx(worker), clock, town)
+	var c := _ctx(worker)
+	# The player has already answered one question about this order. A
+	# second and third ("what footprint and roof?") turned one order into an
+	# interview; from here the worker decides the rest and says what they
+	# decided in the assumptions.
+	var job: Dictionary = _open.get(worker.memory.worker_id, {})
+	if _answering or bool(job.get("answered", false)):
+		c["asked_once"] = true
+	llm.submit(instruction, worker.memory, plot, c, clock, town)
 
 
 ## The lists the classifier is allowed to choose from, built fresh for this
@@ -785,13 +921,93 @@ func _count_in(text: String, fallback: int) -> int:
 
 ## The nearest free plot to the worker. The design has the player pointing at a
 ## plot eventually; until then, nearest-free is the choice a person would make.
-func _choose_plot(worker: Worker) -> Plot:
+## A plain "build a <building>" said to somebody whose job does not build.
+func _out_of_trade_build(worker: Worker, instruction: String) -> bool:
+	if worker.role == null or worker.role.id == "builder":
+		return false
+	if worker.role.can(Steps.capability_of("build")):
+		return false
+	if ArchetypeLibrary.named_archetype(instruction) == "":
+		return false
+	var t := " " + instruction.to_lower() + " "
+	for w: String in [" build ", " put up ", " raise ", " construct ", " bana ", " banao ", " bana do "]:
+		if t.find(w) >= 0:
+			return true
+	return false
+
+
+## Where the order says to put it, if it says: "near the well", "next to
+## the bakery", "over here", "kuan ke paas". INF when it names nowhere.
+##
+## Plots used to be chosen nearest the worker whatever was said, so "build a
+## hut near the well" was planned on a plot by the tavern; the model, told
+## both, quite reasonably asked which one was meant — every time.
+const NEAR_CUES := ["near", "next to", "beside", "by the", "behind", "opposite",
+	"facing", "close to", "across from", "in front of", "ke paas", "ke pass",
+	"ke saamne", "ke samne", "ke peeche", "ke bagal", "paas"]
+const HERE_CUES := ["over here", "over there", "right here", "here",
+	"yahan", "yaha", "wahan", "waha", "near me", "where i am", "where i'm standing"]
+const WELL_WORDS := ["well", "kuan", "kuaan", "kuwan", "kuen", "kua", "square", "plaza", "chowk"]
+
+
+## What the last order asked for by place, per worker: said to the planner so
+## a plot 80 m off is explained ("nothing nearer the well is free") rather
+## than asked about.
+var _hint_label: Dictionary = {}
+
+
+func _place_hint(worker: Worker, instruction: String) -> Vector3:
+	var at := _place_hint_at(worker, instruction)
+	return at
+
+
+func _place_hint_at(worker: Worker, instruction: String) -> Vector3:
+	_hint_label.erase(worker.memory.worker_id)
+	var t := " " + instruction.to_lower().replace(",", " ").replace(".", " ") + " "
+	# Only what follows the cue: in "build a bakery near the store" the
+	# bakery is the thing being built, not the place.
+	var cued := false
+	var cue_at := t.length()
+	var postposition := false
+	for c: String in NEAR_CUES:
+		var at := t.find(" " + c + " ")
+		if at >= 0:
+			cued = true
+			cue_at = mini(cue_at, at)
+			# Hindi puts the place before the word: "kuan ke paas".
+			if c.begins_with("ke ") or c == "paas":
+				postposition = true
+	if cued and not postposition:
+		t = t.substr(cue_at)
+		for w: String in WELL_WORDS:
+			if t.find(" " + w + " ") >= 0 and village != null:
+				_hint_label[worker.memory.worker_id] = "the well"
+				return village.well_pos
+		# A building the town has, by what it is.
+		for rec: Dictionary in town.buildings:
+			var arch := str(rec.get("archetype", "")).replace("_", " ")
+			if arch != "" and t.find(" " + arch + " ") >= 0:
+				var place := _resolve_place(arch, worker)
+				if not place.is_empty():
+					_hint_label[worker.memory.worker_id] = "the " + arch
+					return place["pos"]
+	for h: String in HERE_CUES:
+		if t.find(" " + h + " ") >= 0 and player != null:
+			_hint_label[worker.memory.worker_id] = "where your employer is standing"
+			return player.global_position
+	return Vector3.INF
+
+
+func _choose_plot(worker: Worker, instruction: String = "") -> Plot:
 	var best: Plot = null
 	var best_d := INF
+	var anchor := _place_hint(worker, instruction) if instruction != "" else Vector3.INF
+	if anchor == Vector3.INF:
+		anchor = worker.global_position
 	for p: Plot in village.plots:
 		if p.occupied_by >= 0 or p.reserved:
 			continue
-		var d := p.centre_m().distance_squared_to(worker.global_position)
+		var d := p.centre_m().distance_squared_to(anchor)
 		if d < best_d:
 			best_d = d
 			best = p
@@ -825,6 +1041,8 @@ func _ctx(worker: Worker = null) -> Dictionary:
 		c["role"] = worker.role
 	if worker != null:
 		c["home"] = worker.home_sentence(town)
+		if _hint_label.has(worker.memory.worker_id):
+			c["plot_hint"] = _hint_label[worker.memory.worker_id]
 	return c
 
 
@@ -832,12 +1050,14 @@ func _on_plan_ready(worker_id: String, plan: Dictionary) -> void:
 	var job: Dictionary = _open.get(worker_id, {})
 	if job.is_empty():
 		return
+	_run_queued_after(job)
 	var worker: Worker = job["worker"]
 	var plot: Plot = job["plot"]
 	# A reply, not a job. The plot was only held in case a tool turned out to
 	# need ground, and this one does not.
 	if str(plan.get("kind", "")) == "talk":
 		_open.erase(worker_id)
+		worker.awaiting_ai = false
 		_from_morning.erase(worker_id)
 		# Not a job, so nothing will ever report back into the goal's log.
 		_goal_outcome(worker, "refused")
@@ -846,6 +1066,11 @@ func _on_plan_ready(worker_id: String, plan: Dictionary) -> void:
 		worker.stop_thinking()
 		var said := str(plan.get("worker_line", "")).strip_edges()
 		var heard := str(job.get("instruction", ""))
+		# A routine order that came back as words: nobody asked, nobody is
+		# listening. The status line is enough.
+		if bool(job.get("routine", false)):
+			status.emit("%s: %s" % [worker.display_name(), said if said != "" else heard])
+			return
 		# The planner's own reply is already the model speaking; it goes on
 		# the record like any other line. A stock "I did not catch that" is
 		# not — it is a person answered, in their own words, instead.
@@ -872,6 +1097,7 @@ func _on_plan_ready(worker_id: String, plan: Dictionary) -> void:
 		return
 
 	_open.erase(worker_id)
+	worker.awaiting_ai = false
 	worker.stop_thinking()
 
 	# --- PERSONALITY (features wave 2) ---------------------------------------
@@ -929,6 +1155,7 @@ func _on_plan_ready(worker_id: String, plan: Dictionary) -> void:
 		"worker": worker, "steps": steps, "at": 0, "sites": {},
 		"assumptions": assumptions, "plot": plot,
 		"instruction": str(job.get("instruction", "")),
+		"routine": routine or _goal_orders.has(worker_id),
 	}
 	_running[worker_id] = run
 	_advance(run)
@@ -996,8 +1223,7 @@ func _run_step(run: Dictionary, step: Dictionary) -> String:
 		"recruit":    return _step_recruit(run, step)
 		"report":     return _step_report(run, step)
 		"follow":
-			# Nobody trails the player any more; a summons is a walk over.
-			_come_to_player(run["worker"])
+			_follow_player(run["worker"])
 			return "done"
 	return "failed"
 
@@ -1547,9 +1773,22 @@ func _clear_props_in(patch: VoxelPatch) -> void:
 ## A refusal from inside a step: the worker says it, and the plan ends.
 func _refuse_step(run: Dictionary, line: String) -> String:
 	var worker: Worker = run["worker"]
+	# A routine (the morning's job, a goal's order) that cannot be done today
+	# is said once, not every morning: "there is no field" from the farmer at
+	# every dawn until a field exists was noise the player could not act on.
+	if bool(run.get("routine", false)):
+		var said_key := "%s|%s" % [worker.memory.worker_id, line]
+		if _routine_refusals.has(said_key):
+			return "failed"
+		_routine_refusals[said_key] = true
 	worker.speak(line, "refuse")
-	refused.emit(worker, Validator.error("no_such_place", line))
+	# Its own code: this is a step that could not be carried out, not a place
+	# the plan named that the town does not have.
+	refused.emit(worker, Validator.error("step_refused", line))
 	return "failed"
+
+
+var _routine_refusals: Dictionary = {}
 
 
 ## The field a harvest is about: the one a step in this plan sowed, if it
@@ -2101,7 +2340,44 @@ func _dig(worker: Worker, mat: String, units: int, announce: bool = true) -> boo
 
 ## Held plans wake up on their own the moment the stores can cover them. Nobody
 ## has to be told twice, and the player does not have to remember to re-ask.
+## Longest an order may sit with nothing coming back before it is closed
+## with an apology. Past LLM.TIMEOUT and its one retry; only reached if a
+## reply was lost entirely, so the order is never silently dropped.
+const OPEN_STALE_MS := 240000
+var _stale_t := 0.0
+
+
+func _sweep_stale_orders(delta: float) -> void:
+	_stale_t += delta
+	if _stale_t < 2.0:
+		return
+	_stale_t = 0.0
+	var now := Time.get_ticks_msec()
+	for id: String in _open.keys():
+		var job: Dictionary = _open[id]
+		var w: Variant = job.get("worker")
+		if not (w is Worker) or not is_instance_valid(w):
+			_open.erase(id)
+			continue
+		var worker: Worker = w
+		if worker.pending_question != "":
+			continue
+		if llm != null and llm.busy_for(id):
+			continue
+		if now - int(job.get("since_ms", now)) < OPEN_STALE_MS:
+			continue
+		_open.erase(id)
+		_from_morning.erase(id)
+		if job.get("plot", null) != null:
+			(job["plot"] as Plot).reserved = false
+		worker.stop_thinking()
+		worker.speak("I lost my train of thought on \"%s\". Tell me again and I will start over."
+			% str(job.get("instruction", "")).left(60), "refuse")
+
+
 func _process(delta: float) -> void:
+	_sweep_stale_orders(delta)
+	_sync_awaiting()
 	_tick_morning(delta)
 	_tick_goals(delta)
 	if _held.is_empty():
@@ -2129,6 +2405,49 @@ func _process(delta: float) -> void:
 			_held.remove_at(i)
 
 
+## A routine run (the morning's standing job, or a goal's order) put aside
+## for an order given in person. Only runs nobody is watching for: a job the
+## player gave themselves is still "busy" and is never silently thrown away.
+func _yield_routine(worker: Worker) -> void:
+	var run: Dictionary = _running.get(worker.memory.worker_id, {})
+	if run.is_empty() or not bool(run.get("routine", false)):
+		return
+	# Never a building half up or a dig half done: the materials are spent
+	# and the site is open. Errands, shifts and harvests can be picked up
+	# again tomorrow at no cost.
+	if worker.job_patch != null or worker.job_quarry != null or worker.job_craft != null:
+		return
+	_abandon(run)
+	worker.drop_everything()
+	worker.stop_wandering()
+
+
+## An order the player gave while a routine one was still being thought
+## about. Deferred, so it runs after whatever this reply sets going, and is
+## then the player's order like any other (the routine gives way to it).
+func _run_queued_after(job: Dictionary) -> void:
+	var q := str(job.get("queued", ""))
+	if q == "":
+		return
+	job.erase("queued")
+	var w: Variant = job.get("worker")
+	if w is Worker and is_instance_valid(w):
+		_instruct_queued.call_deferred(w, q)
+
+
+func _instruct_queued(worker: Worker, instruction: String) -> void:
+	if is_instance_valid(worker):
+		# A routine question the reply raised is dropped: the player's word
+		# replaces it.
+		if worker.pending_question != "" and _open.has(worker.memory.worker_id):
+			var j: Dictionary = _open[worker.memory.worker_id]
+			_open.erase(worker.memory.worker_id)
+			if j.get("plot", null) != null:
+				(j["plot"] as Plot).reserved = false
+			worker.resolve_question()
+		instruct(worker, instruction)
+
+
 ## Drop a held plan — the player asked this worker for something else.
 ##
 ## The rest of the plan goes with it. A worker holding "fence it, then stock it"
@@ -2153,9 +2472,26 @@ func _on_question_ready(worker_id: String, question: String, line: String) -> vo
 	if job.is_empty():
 		return
 	var worker: Worker = job["worker"]
-	if line != "":
+	# A morning or goal order the player did not give must not stand the
+	# worker there with a question the player never saw coming. It is let go
+	# for today and said on the status line.
+	if bool(job.get("routine", false)):
+		_open.erase(worker_id)
+		worker.awaiting_ai = false
+		_from_morning.erase(worker_id)
+		_goal_outcome(worker, "refused")
+		if job.get("plot", null) != null:
+			(job["plot"] as Plot).reserved = false
+		status.emit("%s was not sure about \"%s\" and left it for today." % [
+			worker.display_name(), str(job.get("instruction", ""))])
+		_run_queued_after(job)
+		return
+	# With tools the line and the question are the same sentence; saying it
+	# twice put two identical bubbles up in a row.
+	if line != "" and line.strip_edges() != question.strip_edges():
 		worker.speak(line, "talk")
 	worker.ask_player(question)
+	_run_queued_after(job)
 	# The plot stays reserved: the question is about that plot, and the answer
 	# is coming.
 
@@ -2167,12 +2503,27 @@ func _on_question_ready(worker_id: String, question: String, line: String) -> vo
 ## Closing the job here — which is what this used to do — meant the plan that
 ## arrived a millisecond later had nowhere to go, and every API hiccup became a
 ## worker who shrugged and did nothing.
-func _on_llm_failed(_worker_id: String, reason: String) -> void:
+func _on_llm_failed(worker_id: String, reason: String) -> void:
 	status.emit(reason)
+	# Said by the worker too. A slow or unreachable model is an accepted part
+	# of the game, but the player was watching this person think for a minute
+	# and deserves to hear why what comes next is the plain version.
+	var job: Dictionary = _open.get(worker_id, {})
+	var w: Variant = job.get("worker")
+	if w is Worker and is_instance_valid(w):
+		var why := "it took too long" if reason.find("timed out") >= 0 \
+			else "my head is not clear just now"
+		(w as Worker).speak("I could not think that one through — %s. I will do it the usual way, or ask me again." % why, "talk")
+
+
+var _open_routine_was := false
 
 
 func _refuse(worker: Worker, plot: Plot, err: Dictionary) -> void:
+	_open_routine_was = bool((_open.get(worker.memory.worker_id, {}) as Dictionary).get("routine", false))
+	_run_queued_after(_open.get(worker.memory.worker_id, {}))
 	_open.erase(worker.memory.worker_id)
+	worker.awaiting_ai = false
 	# A refused morning order must not leave the next thing the player says
 	# marked as routine, with its plan panel suppressed.
 	_from_morning.erase(worker.memory.worker_id)
@@ -2182,7 +2533,22 @@ func _refuse(worker: Worker, plot: Plot, err: Dictionary) -> void:
 		plot.reserved = false
 	# A typed error is a question, not a stack trace. This is the moment the
 	# design is built around: the worker turns "MODULE_WONT_FIT" into a sentence.
-	worker.ask_player(str(err.get("question", "I am not sure how to do that.")))
+	# Only when it IS a question, though. "That is not my trade" left the
+	# worker standing with a "?" over their head, and whatever the player said
+	# next was taken as the answer to it and re-ran the refused order.
+	var q := str(err.get("question", "I am not sure how to do that."))
+	# Out of trade: say who in the crew does do it, so the player is not left
+	# guessing who to walk over to.
+	if str(err.get("code", "")) == "outside_role" and crew != null:
+		var cap := str(err.get("detail", ""))
+		for o: Worker in crew.hired():
+			if o != worker and o.role != null and cap != "" and o.role.can(cap):
+				q += " Ask %s — that is their line of work." % o.display_name()
+				break
+	if PlanSchema.is_question_reply(q) and not bool(_open_routine_was):
+		worker.ask_player(q)
+	else:
+		worker.speak(q, "refuse")
 	refused.emit(worker, err)
 
 
@@ -2205,7 +2571,9 @@ func answer(worker: Worker, reply: String) -> void:
 		var asked := str(_asked.get(worker.memory.worker_id, ""))
 		_asked.erase(worker.memory.worker_id)
 		if asked != "":
+			_answering = true
 			instruct(worker, "%s (%s)" % [asked, reply])
+			_answering = false
 		return
 	_open.erase(worker.memory.worker_id)
 	# Before instruct(), not after: a worker still marked as thinking counts as
@@ -2214,7 +2582,9 @@ func answer(worker: Worker, reply: String) -> void:
 	worker.stop_thinking()
 	var plot: Plot = job["plot"]
 	plot.reserved = false
+	_answering = true
 	instruct(worker, "%s (%s)" % [str(job["instruction"]), reply])
+	_answering = false
 
 
 
@@ -2227,6 +2597,7 @@ func accept_plan_for_test(worker: Worker, instruction: String, plot: Plot,
 		plan: Dictionary) -> void:
 	_open[worker.memory.worker_id] = {
 		"worker": worker, "instruction": instruction, "plot": plot,
+		"since_ms": Time.get_ticks_msec(),
 	}
 	_on_plan_ready(worker.memory.worker_id, plan)
 
@@ -2409,14 +2780,17 @@ func _tick_morning(delta: float) -> void:
 		return
 	_morning_wait = MORNING_STAGGER_ONLINE if ai_online() else MORNING_STAGGER_OFFLINE
 	var w: Worker = _morning_queue.pop_front()
-	if w == null or not is_instance_valid(w) or not w.hired or w.busy():
+	if w == null or not is_instance_valid(w) or not w.hired or w.busy() \
+			or _open.has(w.memory.worker_id) or w.pending_question != "":
 		return
 	var task := w.standing_task()
 	if task == "":
 		return
 	_from_morning[w.memory.worker_id] = true
 	status.emit("Morning: %s — %s." % [w.display_name(), task])
+	_routine_call = true
 	instruct(w, task)
+	_routine_call = false
 	# Answered on the spot — a question, an errand, a refusal that never opened
 	# a job — so no plan is coming to consume the flag.
 	if not _open.has(w.memory.worker_id):
@@ -2609,7 +2983,9 @@ func _tick_goals(delta: float) -> void:
 	foreman.goal.note(clock.day, target.display_name(), order)
 	_goal_orders[target.memory.worker_id] = foreman.memory.worker_id
 	foreman.speak("%s — %s." % [target.display_name(), order], "talk")
+	_routine_call = true
 	instruct(target, order)
+	_routine_call = false
 	# Answered without becoming a job (a question, a keyword errand): nothing
 	# will report an outcome, and a stale entry would file the next refusal
 	# from this person under the wrong goal.
@@ -2939,6 +3315,7 @@ const COME_STAY_HOURS := 1.0
 func _try_posting(worker: Worker, instruction: String) -> bool:
 	var text := instruction.to_lower()
 	if _has_word(text, STAY_WORDS) and text.length() < 40:
+		worker.stop_following()
 		worker.employer = null
 		worker.home = worker.global_position
 		worker.speak("I will wait here, then.", "talk")
@@ -2946,9 +3323,23 @@ func _try_posting(worker: Worker, instruction: String) -> bool:
 	# "with" alone is "build a bakery with a chimney"; only "with me" is a summons.
 	if (_has_word(text, COME_WORDS) or text.find("with me") >= 0
 			or text.find("with us") >= 0) and text.length() < 40:
-		_come_to_player(worker)
+		if _has_word(text, ["follow"]) or text.find("with me") >= 0 or text.find("with us") >= 0:
+			_follow_player(worker)
+		else:
+			_come_to_player(worker)
 		return true
 	return false
+
+
+## "Follow me": they fall in behind the player for a few hours, then go back
+## to their own day. The crew do not trail the player unasked, but a player
+## who says it means it, and the README promises it.
+func _follow_player(worker: Worker) -> void:
+	if player == null:
+		worker.speak("Where are you?", "refuse")
+		return
+	worker.start_following(player)
+	worker.speak("Right behind you. Say \"wait here\" when you want me to stop.", "talk")
 
 
 ## "Come here": one walk to where the player stands, a short stay, then back to

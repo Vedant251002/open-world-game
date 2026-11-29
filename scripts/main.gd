@@ -379,6 +379,18 @@ func _on_world_ready(t0: int) -> void:
 				say = a.substr(6)
 		at.begin(say)
 		return
+	if "--playsession" in args:
+		# A scripted player session, live. See scripts/dev/play_session.gd.
+		var ps := PlaySession.new()
+		ps.dispatch = dispatch
+		ps.crew = crew
+		ps.clock = clock
+		ps.town = town
+		ps.world = world
+		ps.player = player
+		add_child(ps)
+		ps.begin()
+		return
 	if "--routetest" in args:
 		var rt := RouteTest.new()
 		rt.dispatch = dispatch

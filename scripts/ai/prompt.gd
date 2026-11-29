@@ -108,7 +108,9 @@ If the instruction is too vague for you to act on, given your character:
 const TOOL_RULES := """HOW YOU ANSWER
 You have tools. Call one. The tool call is the whole of your answer — do not also write a JSON plan.
 - Call reply when they greeted you, asked you something, misspoke, or did not give you a job. "What do you want", and anything like it, is reply. A typo is not a job.
+- Call ask when they did give you a job but it is too vague to do well ("put something up over there") and your character would check first. One short question, no work.
 - Call a work tool only for a job they actually asked for. Do not invent a building, an errand, or a place.
+- Every tool listed is yours to use right now. Never answer that you have no tools or cannot reach them; if it is a job you can do, call its tool. If no tool fits the job, it is not your trade: say so in your own words (never mention tools, orders being resent, or anything about how you work inside).
 - Several work tools, in order, only when the order really has parts. Four is the most.
 - reply together with a work tool means you say that line and then do the job. reply alone means you stay where you are."""
 
@@ -441,6 +443,16 @@ static func context(mem: WorkerMemory, plot: Plot, ctx: Dictionary,
 	var neighbours := town.describe_neighbours(plot)
 	if neighbours != "":
 		lines.append("- " + neighbours)
+	var vil: Variant = ctx.get("village", null)
+	if vil != null and vil is Village:
+		var dm := Vector2(plot.centre_m().x - (vil as Village).well_pos.x,
+			plot.centre_m().z - (vil as Village).well_pos.z).length()
+		lines.append("- about %d metres from the well" % int(round(dm)))
+	var hint := str(ctx.get("plot_hint", ""))
+	if hint != "":
+		lines.append("- they asked for it near %s, and this is the free plot nearest %s; nothing closer is free. Build it here and say so in one line if it matters; do not ask about the place." % [hint, hint])
+	else:
+		lines.append("- it is already chosen: the free plot nearest you. Do not ask which plot or where; build it here.")
 	lines.append("")
 
 	# The room budget, stated in the same numbers the validator uses.

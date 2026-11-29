@@ -441,6 +441,27 @@ static func tools_for(tier: int, allowed: Array = []) -> Array:
 				"required": ["text"],
 			},
 		},
+	}, {
+		# Its own tool, so a clarifying question is something the model says
+		# it is doing rather than something guessed from punctuation. A
+		# question that came back through "reply" with a full stop after it
+		# ("What would you like? It could mean several things.") used to be
+		# filed as chatter, and the worker never waited for the answer.
+		"type": "function",
+		"function": {
+			"name": "ask",
+			"description": ("Ask your employer one short question before you start, "
+				+ "when the order is too vague to do well and a guess would likely be "
+				+ "wrong. Do no work this turn; the answer comes back to you."),
+			"parameters": {
+				"type": "object",
+				"properties": {
+					"question": {"type": "string",
+						"description": "The question, one sentence, in your own voice."},
+				},
+				"required": ["question"],
+			},
+		},
 	}]
 	for verb: String in Steps.VERBS:
 		var v: Dictionary = Steps.VERBS[verb]
@@ -485,6 +506,7 @@ static func tools_for(tier: int, allowed: Array = []) -> Array:
 ## does not move anybody.
 static func from_tool_calls(calls: Array) -> Dictionary:
 	var said := ""
+	var asked := ""
 	var steps: Array = []
 	for c: Variant in calls:
 		if not (c is Dictionary):
@@ -492,6 +514,11 @@ static func from_tool_calls(calls: Array) -> Dictionary:
 		var call: Dictionary = c
 		var name := str(call.get("name", ""))
 		var args := _args(call.get("arguments", {}))
+		if name == "ask":
+			var q := str(args.get("question", args.get("text", ""))).strip_edges()
+			if q != "":
+				asked = q
+			continue
 		if name == "reply":
 			var text := str(args.get("text", "")).strip_edges()
 			if text != "":
@@ -508,17 +535,54 @@ static func from_tool_calls(calls: Array) -> Dictionary:
 				step[str(k)] = args[k]
 		steps.append(step)
 	if steps.is_empty():
+		if asked != "":
+			return {"kind": "question", "question": asked, "worker_line": asked,
+				"source": "model"}
 		if said == "":
 			return {}
+		# A reply to an order with no work in it that asks something is the
+		# question path too, wherever the "?" falls: models follow a question
+		# with its reason ("What would you like? 'Useful' could mean several
+		# things."), and only checking the last character missed exactly that.
+		# Only orders reach this (chat goes through LLM.talk), and greetings
+		# are answered before the planner, so a "?" here is about the job.
+		if is_question_reply(said):
+			return {"kind": "question", "question": said, "worker_line": said,
+				"source": "model"}
 		return {"kind": "talk", "worker_line": said, "source": "model"}
+	# Without a line of their own, the brief they wrote IS the assumption:
+	# what they took the order to mean, in words the player can check.
+	var assumed := said
+	var line := said
+	if assumed == "":
+		for st: Dictionary in steps:
+			var brief := str(st.get("brief", "")).strip_edges().trim_suffix(".")
+			if brief != "":
+				assumed = "I took that as: %s." % brief
+				# "I will see to that." after a minute of thinking told the
+				# player nothing about what had been decided.
+				line = "Right — %s%s. I will see to it." % [brief.left(1).to_lower(), brief.substr(1)]
+				break
 	return {
 		"kind": "plan",
 		"steps": steps,
-		"assumptions": [said if said != "" else "That is what you asked for, so that is what I will do."],
-		"worker_line": said if said != "" else "I will see to that.",
+		"assumptions": [assumed if assumed != "" else "That is what you asked for, so that is what I will do."],
+		"worker_line": line if line != "" else "I will see to that.",
 		"confidence": 0.8,
 		"source": "model",
 	}
+
+
+## Whether a no-work reply is asking the employer something. Any sentence
+## ending in "?" counts, not only the last one.
+static func is_question_reply(said: String) -> bool:
+	var t := said.strip_edges()
+	if t.ends_with("?"):
+		return true
+	var rx := RegEx.create_from_string("\\?(\\s|[\"'\u2019\u201d)]|$)")
+	if rx.search(t) != null:
+		return true
+	return false
 
 
 static func _args(raw: Variant) -> Dictionary:

@@ -83,6 +83,45 @@ const PROVIDERS := {
 		"reasoning": true,
 		"label": "OpenCode Zen",
 	},
+	# Playtesting only: _tools/claude_bridge.py turns this into `claude -p`
+	# on the server's own Claude Code login (haiku or sonnet). Local, so the
+	# key is a placeholder; never ship a build that points here.
+	"claudecode": {
+		"endpoint": "http://127.0.0.1:8787/v1/chat/completions",
+		"key_env": "CLAUDECODE_KEY",
+		"model_env": "CLAUDECODE_MODEL",
+		"default_model": "haiku",
+		"schema": "strict",
+		"max_tokens_field": "max_tokens",
+		"reasoning": false,
+		"label": "Claude Code (local)",
+	},
+	# Playtesting only: _tools/codex_bridge.py turns this into `codex exec`
+	# on the server's own ChatGPT/Codex login (gpt-6-luna, ~3.5 s/reply).
+	# Local, so the key is a placeholder; never ship a build that points here.
+	"codex": {
+		"endpoint": "http://127.0.0.1:8788/v1/chat/completions",
+		"key_env": "CODEX_KEY",
+		"model_env": "CODEX_MODEL",
+		"default_model": "gpt-6-luna",
+		"schema": "strict",
+		"max_tokens_field": "max_tokens",
+		"reasoning": false,
+		"label": "Codex GPT-6 Luna (local)",
+	},
+	# No account, no daily cap: 10 requests/minute anonymously (40 with a
+	# free token from token.llm7.io). The key "unused" is accepted. Measured
+	# codestral-latest at ~1.2 s with valid JSON on a villager order.
+	"llm7": {
+		"endpoint": "https://api.llm7.io/v1/chat/completions",
+		"key_env": "LLM7_API_KEY",
+		"model_env": "LLM7_MODEL",
+		"default_model": "codestral-latest",
+		"schema": "none",
+		"max_tokens_field": "max_tokens",
+		"reasoning": false,
+		"label": "LLM7",
+	},
 }
 
 ## Tried in this order when nothing has been named. The chat API first, once
