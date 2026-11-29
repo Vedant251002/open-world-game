@@ -1186,6 +1186,7 @@ func _raise_village_life() -> void:
 	tutorial.name = "Tutorial"
 	add_child(tutorial)
 	tutorial.setup(hud, crew, dispatch, town, map, player, clock, milestones_ui)
+	tutorial.farm = farm
 	tutorial.village_name = identity.village_name
 	# The first day is for a brand-new game that a person is actually playing.
 	if _save.is_empty() and (title != null or "--tutorial" in args):

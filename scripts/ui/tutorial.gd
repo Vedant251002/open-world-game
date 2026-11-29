@@ -14,28 +14,47 @@ signal step_changed(step_id: String)
 signal finished(skipped: bool)
 
 ## id, step title, what to do. {who} is filled with the person to walk to.
+## The first four are a guided walk through one order; then the starter
+## quests, a checklist that ticks itself off in any order as the player
+## actually does each thing.
 const STEPS: Array[Dictionary] = [
 	{"id": "talk", "title": "Meet Mira",
 		"body": "Mira keeps the store off the square. Walk over to her and speak.",
 		"key": true, "who": "mira"},
-	{"id": "order", "title": "Ask for something",
-		"body": "You cannot build anything yourself; you ask. Tobias is the builder. Go to him, press the key, and say:",
-		"phrase": "build a small hut", "key": true, "who": "tobias"},
+	{"id": "order", "title": "Give your first order",
+		"body": "You cannot build anything yourself; you ask. Tobias is the builder. Walk up to him, press the key, and say:",
+		"phrase": "build a hut near the well", "key": true, "who": "tobias"},
 	{"id": "assume", "title": "Read the assumptions",
 		"body": "Whatever you left unsaid, he filled in. The panel at the top right lists those choices. Say \"no, thatch\" any time to correct him."},
 	{"id": "build", "title": "Watch it rise",
-		"body": "Tobias fetches the materials and builds on the nearest plot. Follow him over, or keep exploring."},
+		"body": "Tobias fetches the materials and builds on the nearest plot. You do not have to wait: walk about, or give the others orders meanwhile."},
+	{"id": "quests", "title": "Starter quests",
+		"body": "Grow the village. These tick off by themselves as you do them, in any order."},
+	{"id": "done", "title": "That is the whole loop",
+		"body": "Ask, watch, correct, grow. Press J to see how far the village is from becoming a town."},
+]
+
+## The starter quests: concrete orders a new player can copy word for word.
+## Each is ticked by what really happens in the town (see _check_quests).
+const QUESTS: Array[Dictionary] = [
+	{"id": "hire", "title": "Hire a baker",
+		"body": "Bread needs a baker. Find a villager with no trade under their name, talk to them and say:",
+		"phrase": "I'd like to hire you as a baker", "key": true},
+	{"id": "sow", "title": "Ask Ren to sow a field",
+		"body": "Ren is the farmer: fields are his trade, not Tobias's. The field goes where you stand, so say \"follow me\" to Ren, lead him out to open grass past the houses, then say:",
+		"phrase": "sow wheat here", "key": true, "who": "ren"},
+	{"id": "harvest", "title": "Ask Ren to bring in the harvest",
+		"body": "Crops ripen in a few days. Once they are golden, ask Ren:",
+		"phrase": "bring in the harvest", "key": true, "who": "ren"},
+	{"id": "bakery", "title": "Build a bakery",
+		"body": "Give the baker somewhere to work. Ask Tobias:",
+		"phrase": "build a bakery", "key": true, "who": "tobias"},
 	{"id": "ask", "title": "Ask a question",
-		"body": "Anyone will answer. Talk to somebody and ask, for example:",
+		"body": "Anyone will answer. Talk to somebody and ask:",
 		"phrase": "how is the town doing?", "key": true},
-	{"id": "hire", "title": "Take someone on",
-		"body": "Find a villager in the street, talk to them and offer a job:",
-		"phrase": "I'd like to hire you as a farmer", "key": true},
 	{"id": "map", "title": "Open the map",
 		"body": "Every building is numbered, with who works and lives there.",
 		"mapkey": true},
-	{"id": "done", "title": "That is the whole loop",
-		"body": "Ask, watch, correct, grow. The village is yours."},
 ]
 
 const REWARD_COINS := 500
@@ -51,6 +70,8 @@ var player: Player
 var clock: GameClock
 var ms_ui: MilestonesUi
 var village_name := ""
+## Optional: the farm, for the sow and harvest quests.
+var farm: Farm
 
 var step := 0
 var active := false
@@ -59,7 +80,6 @@ var complete := false
 
 var _touch := false
 var _k := 1.0
-var _hired_base := 0
 var _step_t := 0.0
 var _root: Control
 var _card: PanelContainer
@@ -75,6 +95,15 @@ var _key_cap_host: HBoxContainer
 var _skip: Button
 var _gotit: Button
 var _hint := ""
+## Quest id -> true once done.
+var quest_done: Dictionary = {}
+## What the town already had when the tutorial began, so only what the player
+## does from here counts.
+var _base_hired := -1
+var _base_bakeries := -1
+var _harvested := false
+var _list: VBoxContainer
+var _poll_t := 0.0
 
 
 func setup(h: Hud, c: Crew, d: Dispatcher, t: Town, m: MapScreen, p: Player,
@@ -108,11 +137,88 @@ func start(at: int = 0) -> void:
 	if complete or skipped:
 		return
 	active = true
+	_take_base()
 	step = clampi(at, 0, STEPS.size() - 1)
 	# A build that was in flight when the game was saved is not coming back.
 	if str(STEPS[step]["id"]) == "build":
 		step -= 1
 	_enter(step, at == 0)
+
+
+func _take_base() -> void:
+	if _base_hired < 0:
+		_base_hired = crew.hired().size()
+	if _base_bakeries < 0:
+		_base_bakeries = _crew_bakeries()
+	if farm != null and not farm.harvested.is_connected(_on_harvested):
+		farm.harvested.connect(_on_harvested)
+
+
+func _on_harvested(_k: String, _n: int) -> void:
+	_harvested = true
+	_check_quests()
+
+
+func _crew_bakeries() -> int:
+	var n := 0
+	if town != null:
+		for b: Dictionary in town.buildings:
+			if str(b.get("archetype", "")) == "bakery" and str(b.get("builder", "")) != "":
+				n += 1
+	return n
+
+
+## Ticks every quest whose thing has really happened. Called on the signals
+## that matter and polled, so nothing is missed.
+func _check_quests() -> void:
+	if not active:
+		return
+	var before := quest_done.size()
+	if crew.hired().size() > _base_hired:
+		_tick("hire")
+	if farm != null and (farm.planted_count() > 0 or _harvested):
+		_tick("sow")
+	if _harvested:
+		_tick("harvest")
+	if _crew_bakeries() > _base_bakeries:
+		_tick("bakery")
+	if quest_done.size() != before and current_id() == "quests":
+		_refresh_card()
+		_flash()
+		if all_quests_done():
+			_enter(_index_of("done"))
+
+
+func _tick(id: String) -> void:
+	if quest_done.has(id):
+		return
+	quest_done[id] = true
+	if hud != null and current_id() == "quests":
+		for q: Dictionary in QUESTS:
+			if str(q["id"]) == id:
+				hud.toast("Quest done: %s   (%d of %d)" % [str(q["title"]), quest_done.size(), QUESTS.size()], 4.0)
+
+
+func all_quests_done() -> bool:
+	for q: Dictionary in QUESTS:
+		if not quest_done.has(str(q["id"])):
+			return false
+	return true
+
+
+## The quest the card features: the first not yet done, passing over the
+## harvest while nothing is ripe (it would only say "wait").
+func featured_quest() -> Dictionary:
+	var first := {}
+	for q: Dictionary in QUESTS:
+		if quest_done.has(str(q["id"])):
+			continue
+		if first.is_empty():
+			first = q
+		if str(q["id"]) == "harvest" and farm != null and farm.ripe_count() == 0:
+			continue
+		return q
+	return first
 
 
 func current_id() -> String:
@@ -124,13 +230,13 @@ func _enter(i: int, greet: bool = false) -> void:
 	_step_t = 0.0
 	_hint = ""
 	var id := current_id()
-	if id == "hire":
-		_hired_base = crew.hired().size()
 	if greet and id == "talk":
 		_mira_says("%sMorning. I am Mira; I keep the store. Come over and say hello, and I will show you how things are done here."
 			% (("Welcome to %s. " % village_name) if village_name != "" else ""))
 	_refresh_card()
 	_root.visible = true
+	if hud != null:
+		hud.show_roster = true
 	step_changed.emit(id)
 
 
@@ -154,6 +260,8 @@ func skip() -> void:
 func _finish(was_skipped: bool) -> void:
 	active = false
 	complete = true
+	if hud != null:
+		hud.show_roster = false
 	var tw := create_tween()
 	tw.tween_property(_root, "modulate:a", 0.0, 0.5)
 	tw.tween_callback(func() -> void:
@@ -182,22 +290,29 @@ func notify(kind: String, data: Variant = null) -> void:
 		"job_done":
 			if id == "build" or id == "order" or id == "assume":
 				_celebrate_first_build(data as Worker)
-				_enter(_index_of("ask"))
+				_enter(_index_of("quests"))
+				_check_quests()
+			else:
+				_check_quests()
 		"job_failed":
 			if id == "build" or id == "assume":
 				_hint = "That did not work out. Ask again, perhaps simpler."
 				_enter(_index_of("order"))
 		"said":
-			if id == "ask" and _looks_like_question(str(data)):
-				_advance()
+			if _looks_like_question(str(data)) and id != "talk":
+				_tick("ask")
+				_check_quests()
+				if id == "quests":
+					_refresh_card()
 		"roster":
-			if id == "hire" and crew.hired().size() > _hired_base:
-				_advance()
-			elif id == "hire":
-				_hired_base = mini(_hired_base, crew.hired().size())
+			_base_hired = mini(_base_hired, crew.hired().size())
+			_check_quests()
 		"map":
-			if id == "map":
-				_advance()
+			if id != "talk":
+				_tick("map")
+				if id == "quests":
+					_refresh_card()
+				_check_quests()
 		"gotit":
 			if id == "assume":
 				_advance()
@@ -244,7 +359,9 @@ func _mira_says(line: String) -> void:
 # ------------------------------------------------------------------ save
 
 func snapshot() -> Dictionary:
-	return {"step": step, "complete": complete, "skipped": skipped}
+	return {"step": step, "complete": complete, "skipped": skipped,
+		"quests": quest_done.keys(), "base_hired": _base_hired, "base_bakeries": _base_bakeries,
+		"harvested": _harvested}
 
 
 ## An older save has no record: it is not a new player.
@@ -254,6 +371,11 @@ func restore(d: Dictionary) -> void:
 		skipped = bool(d.get("skipped", false))
 		active = false
 		return
+	for q: Variant in d.get("quests", []):
+		quest_done[str(q)] = true
+	_base_hired = int(d.get("base_hired", -1))
+	_base_bakeries = int(d.get("base_bakeries", -1))
+	_harvested = bool(d.get("harvested", false))
 	start(int(d.get("step", 0)))
 
 
@@ -317,6 +439,11 @@ func _build() -> void:
 	_phrase.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_phrase_box.add_child(_phrase)
 
+	_list = VBoxContainer.new()
+	_list.add_theme_constant_override("separation", int(3 * _k))
+	_list.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(_list)
+
 	_live = UiTheme.label("", int(14 * _k), UiTheme.SKY, 600)
 	_live.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	col.add_child(_live)
@@ -347,11 +474,24 @@ func _build() -> void:
 		_key_row.move_child(_key_row.get_child(_key_row.get_child_count() - 1), _skip.get_index() + 1)
 
 
-func _refresh_card() -> void:
+## The step as shown: in the quest phase, the featured quest stands in for it.
+func _shown() -> Dictionary:
 	var s: Dictionary = STEPS[step]
-	var id := str(s["id"])
-	_kicker.text = "FIRST DAY  ·  STEP %d OF %d" % [mini(step + 1, STEPS.size() - 1), STEPS.size() - 1] \
-		if id != "done" else "FIRST DAY  ·  COMPLETE"
+	if str(s["id"]) == "quests":
+		var q := featured_quest()
+		if not q.is_empty():
+			return q
+	return s
+
+
+func _refresh_card() -> void:
+	var s := _shown()
+	var id := str(STEPS[step]["id"])
+	if id == "quests":
+		_kicker.text = "STARTER QUESTS  ·  %d OF %d DONE" % [quest_done.size(), QUESTS.size()]
+	else:
+		_kicker.text = "FIRST DAY  ·  STEP %d OF %d" % [mini(step + 1, 4), 4] \
+			if id != "done" else "FIRST DAY  ·  COMPLETE"
 	_title.text = str(s["title"])
 	var body := str(s["body"])
 	if _hint != "":
@@ -362,10 +502,35 @@ func _refresh_card() -> void:
 		_phrase.text = "“%s”" % str(s["phrase"])
 	_gotit.visible = id == "assume"
 	_skip.visible = id != "done"
+	# The checklist, in the quest phase.
+	for c2 in _list.get_children():
+		c2.queue_free()
+	_list.visible = id == "quests"
+	if id == "quests":
+		var feat := str(s.get("id", ""))
+		for q: Dictionary in QUESTS:
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", int(7 * _k))
+			row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var ok := quest_done.has(str(q["id"]))
+			var ic := UiIcon.make("check" if ok else "ring", 14.0 * _k,
+				UiTheme.GOOD if ok else (UiTheme.GOLD if str(q["id"]) == feat else UiTheme.FAINT))
+			ic.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			row.add_child(ic)
+			var line := str(q["title"])
+			if q.has("phrase") and not ok:
+				line += "   “%s”" % str(q["phrase"])
+			var lb := UiTheme.label(line, int(13 * _k),
+				UiTheme.DIM if ok else (UiTheme.INK if str(q["id"]) == feat else UiTheme.DIM), 600 if str(q["id"]) == feat else 500)
+			lb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			row.add_child(lb)
+			_list.add_child(row)
 	# Step dots.
 	for c in _dots.get_children():
 		c.queue_free()
-	for i in STEPS.size() - 1:
+	_dots.visible = id != "quests"
+	for i in 4:
 		var d := UiIcon.make("dot", 9.0 * _k,
 			UiTheme.GOLD if i == step else (UiTheme.GOOD if i < step else UiTheme.FAINT))
 		_dots.add_child(d)
@@ -395,7 +560,7 @@ func _flash() -> void:
 
 ## "Mira is 23 m away, ahead of you": the thing a new player actually needs.
 func _update_live() -> void:
-	var s: Dictionary = STEPS[step]
+	var s := _shown()
 	var id := str(s["id"])
 	var line := ""
 	if s.has("who"):
@@ -407,7 +572,10 @@ func _update_live() -> void:
 		if t != null:
 			line = "%s: %s." % [t.display_name(), t.status_text()]
 	elif id == "hire":
-		line = "Those with a bed but no job are the ones to ask."
+		line = "Those with a bed but no job are the ones to ask. Any trade counts."
+	if id == "harvest" and farm != null:
+		var ripe := farm.ripe_count()
+		line = ("%d ripe in the field. " % ripe if ripe > 0 else "Nothing ripe yet (%d growing). " % farm.planted_count()) + line
 	_live.text = line
 	_live.visible = line != ""
 
@@ -439,13 +607,21 @@ func _process(delta: float) -> void:
 	# Visible only over the world.
 	var show := hud != null and hud.visible
 	if map != null and map.open:
-		if current_id() == "map":
+		if not quest_done.has("map"):
 			notify("map")
 		show = false
 	if hud != null and hud.chat != null and hud.chat.open:
 		show = false
 	_root.visible = show and active
+	# The crew and their trades stay on screen while the player is learning
+	# who does what.
+	if hud != null:
+		hud.show_roster = active
 	_update_live_throttled()
+	_poll_t -= delta
+	if _poll_t <= 0.0:
+		_poll_t = 0.5
+		_check_quests()
 	if current_id() == "assume" and _step_t > ASSUME_SECONDS:
 		notify("gotit")
 	elif current_id() == "done" and _step_t > DONE_SECONDS:

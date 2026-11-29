@@ -258,6 +258,8 @@ func instruct(worker: Worker, instruction: String) -> void:
 	# learned the preference from it, and "(a workshop, timber walls)" read as
 	# a bare preference ended the order at "Noted: they want timber walls."
 	# with nothing planned.
+	if not _answering and _try_correct_pending(worker, instruction):
+		return
 	if not _answering and _try_critique(worker, instruction):
 		return
 
@@ -459,6 +461,8 @@ func _sync_awaiting() -> void:
 			continue
 		if not w3.awaiting_ai:
 			w3.begin_awaiting(player)
+		w3.await_text = str((_open[id] as Dictionary).get("superseded_by",
+			(_open[id] as Dictionary).get("instruction", ""))) if _open.has(id) else ""
 	_awaiting_ids = now
 
 
@@ -1047,6 +1051,8 @@ func _ctx(worker: Worker = null) -> Dictionary:
 
 
 func _on_plan_ready(worker_id: String, plan: Dictionary) -> void:
+	if _take_superseded(worker_id):
+		return
 	var job: Dictionary = _open.get(worker_id, {})
 	if job.is_empty():
 		return
@@ -2425,6 +2431,125 @@ func _yield_routine(worker: Worker) -> void:
 ## An order the player gave while a routine one was still being thought
 ## about. Deferred, so it runs after whatever this reply sets going, and is
 ## then the player's order like any other (the routine gives way to it).
+## "Actually, make it a barn" while they are still thinking about the bakery:
+## a correction to the order in hand, not a second order (and not a critique of
+## work that does not exist yet). The merged order replaces the pending one;
+## the reply already on its way is thrown away when it lands
+## (_take_superseded) and the merged order is planned in its place.
+func _try_correct_pending(worker: Worker, instruction: String) -> bool:
+	if worker == null or not _open.has(worker.memory.worker_id):
+		return false
+	var open_job: Dictionary = _open[worker.memory.worker_id]
+	if bool(open_job.get("routine", false)) or worker.pending_question != "" \
+			or not is_correction(instruction):
+		return false
+	var base := str(open_job.get("superseded_by", open_job.get("instruction", "")))
+	var merged := merge_correction(base, instruction)
+	open_job["superseded_by"] = merged
+	worker.speak("Ah — %s. Let me rethink it." % correction_gist(instruction).trim_suffix("."), "talk")
+	status.emit("%s will plan \"%s\" instead." % [worker.display_name(), merged.left(60)])
+	# Nothing actually in flight (the classifier stood aside, or the reply is
+	# already in): replace it now.
+	if not llm.busy_for(worker.memory.worker_id):
+		_take_superseded(worker.memory.worker_id)
+	return true
+
+
+## Words that open a correction to the order just given rather than a new one.
+const CORRECTION_LEADS := ["actually", "no,", "no ", "nope", "wait,", "wait -", "hang on", "sorry,", "sorry ",
+	"instead", "make it", "make that", "change it", "change that", "scratch that",
+	"on second thought", "on second thoughts", "rather", "i meant", "i mean"]
+
+
+static func is_correction(text: String) -> bool:
+	var t := text.strip_edges().to_lower()
+	if t == "":
+		return false
+	for lead: String in CORRECTION_LEADS:
+		if t.begins_with(lead):
+			return true
+	return t.find(" instead") >= 0
+
+
+## The correction without its "actually, no," lead-in: "make it a barn".
+static func correction_gist(text: String) -> String:
+	var t := text.strip_edges()
+	var changed := true
+	while changed:
+		changed = false
+		var low := t.to_lower()
+		for lead: String in ["actually", "no", "nope", "wait", "sorry", "on second thoughts",
+				"on second thought", "scratch that", "i meant", "i mean"]:
+			if low.begins_with(lead) and (low.length() == lead.length()
+					or not (low[lead.length()] >= "a" and low[lead.length()] <= "z")):
+				t = t.substr(lead.length()).lstrip(" ,.!-—:;")
+				changed = true
+				break
+	return t if t != "" else text.strip_edges()
+
+
+## The pending order with the correction folded in. A different building
+## named in the correction replaces the one in the order ("a bakery near the
+## well" + "no, make it a barn" -> "a barn near the well"), so the cache and
+## the offline library read the new building too. Anything else ("actually,
+## make it bigger") is added on to the order.
+static func merge_correction(original: String, correction: String) -> String:
+	var gist := correction_gist(correction)
+	var was := ArchetypeLibrary.named_archetype(original)
+	var now := ArchetypeLibrary.named_archetype(gist)
+	if now != "" and was != "" and now != was:
+		var new_word := _keyword_in(gist, now)
+		var old_word := _keyword_in(original, was)
+		if new_word != "" and old_word != "":
+			var re := RegEx.create_from_string("(?i)\\b%s(e?s)?\\b" % old_word)
+			var swapped := re.sub(original, new_word, false)
+			if swapped != original:
+				return swapped
+		return gist
+	if now != "" and was == "":
+		return gist
+	return "%s, %s" % [original.strip_edges().rstrip(".!"), gist.trim_suffix(".")]
+
+
+## The longest keyword in `text` that names `arch`.
+static func _keyword_in(text: String, arch: String) -> String:
+	var plain := " " + text.to_lower() + " "
+	var best := ""
+	for word: String in ArchetypeLibrary.KEYWORDS:
+		if str(ArchetypeLibrary.KEYWORDS[word]) != arch or word.length() <= best.length():
+			continue
+		var re := RegEx.create_from_string("\\b%s(e?s)?\\b" % word)
+		if re.search(plain) != null:
+			best = word
+	return best
+
+
+## A reply has landed for an order the player corrected while it was being
+## thought through: drop the reply and the old order, plan the merged one.
+## True when it took the reply.
+func _take_superseded(worker_id: String) -> bool:
+	var job: Dictionary = _open.get(worker_id, {})
+	if job.is_empty() or not job.has("superseded_by"):
+		return false
+	var merged := str(job["superseded_by"])
+	var w: Variant = job.get("worker")
+	_open.erase(worker_id)
+	if job.get("plot", null) != null:
+		(job["plot"] as Plot).reserved = false
+	if not (w is Worker and is_instance_valid(w)):
+		return true
+	var worker := w as Worker
+	worker.resolve_question()
+	worker.awaiting_ai = false
+	_reinstruct.call_deferred(worker, merged)
+	return true
+
+
+func _reinstruct(worker: Worker, instruction: String) -> void:
+	if is_instance_valid(worker):
+		instruct(worker, instruction)
+
+
 func _run_queued_after(job: Dictionary) -> void:
 	var q := str(job.get("queued", ""))
 	if q == "":
@@ -2468,6 +2593,8 @@ func _forget_held(worker: Worker) -> void:
 
 
 func _on_question_ready(worker_id: String, question: String, line: String) -> void:
+	if _take_superseded(worker_id):
+		return
 	var job: Dictionary = _open.get(worker_id, {})
 	if job.is_empty():
 		return
@@ -2509,6 +2636,10 @@ func _on_llm_failed(worker_id: String, reason: String) -> void:
 	# of the game, but the player was watching this person think for a minute
 	# and deserves to hear why what comes next is the plain version.
 	var job: Dictionary = _open.get(worker_id, {})
+	# A corrected order: this reply is being thrown away anyway, and the
+	# offline plan that follows a failure is what _take_superseded catches.
+	if job.has("superseded_by"):
+		return
 	var w: Variant = job.get("worker")
 	if w is Worker and is_instance_valid(w):
 		var why := "it took too long" if reason.find("timed out") >= 0 \
@@ -3088,7 +3219,10 @@ func _goal_report(worker: Worker) -> String:
 ## nothing to plan, and a forty-second pause before "you're hired" would be
 ## absurd. The job itself — what a "night watchman" is made of — is the part
 ## that goes to the model, once, the first time the town hears the name.
-const HIRE_RE := "^(?:hire|take on|employ|recruit|sign up)\\s+(?<who>you|me|him|her|them|[a-z]+)\\s+as\\s+(?:a |an |the |my )?(?<role>[a-z][a-z \\-]*?)(?:\\s*[:,;\\-–—]\\s*(?<desc>.+))?[.!]?$"
+## A polite lead-in is still a hire: "I'd like to hire you as a baker" (the
+## tutorial's own line) used to fall through to small talk, and the villager
+## said yes without being taken on.
+const HIRE_RE := "^(?:(?:i'd like to|i would like to|i want to|i wanna|i'd love to|can i|could i|may i|let me|i'll|i will|i'm going to|please|ok|okay|right|then)\\s+)*(?:hire|take on|employ|recruit|sign up)\\s+(?<who>you|me|him|her|them|[a-z]+)\\s+as\\s+(?:a |an |the |my )?(?<role>[a-z][a-z \\-]*?)(?:\\s*[:,;\\-–—]\\s*(?<desc>.+))?[.!]?$"
 const HIRED_RE := "^(?:you're|you are|youre|your) hired as\\s+(?:a |an |the |my )?(?<role>[a-z][a-z \\-]*?)(?:\\s*[:,;\\-–—]\\s*(?<desc>.+))?[.!]?$"
 const BE_MY_RE := "^(?:be my|work for me as|join me as|you can be my|i want you as)\\s+(?:a |an |the )?(?<role>[a-z][a-z \\-]*?)(?:\\s*[:,;\\-–—]\\s*(?<desc>.+))?[.!]?$"
 const DEFINE_RE := "^(?:define|create|make|add|write up|new)\\s+(?:a |an )?(?:new )?(?:role|job)\\s+(?:called |named |for )?(?<role>[a-z][a-z \\-]*?)\\s*(?:[:,;\\-–—]|\\bwho\\b|\\bthat\\b|\\bto\\b)?\\s*(?<desc>.*)$"

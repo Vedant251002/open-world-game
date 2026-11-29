@@ -16,6 +16,7 @@ var hud: Hud
 var dispatch: Dispatcher
 var map: MapScreen
 var inventory: InventoryScreen
+var farm: Farm
 
 var _fails := 0
 var _checks := 0
@@ -52,10 +53,13 @@ func _run() -> void:
 	var tut := Tutorial.new()
 	add_child(tut)
 	tut.setup(hud, crew, dispatch, town, map, player, clock, ui)
+	tut.farm = farm
 	var seen: Array[String] = []
 	tut.step_changed.connect(func(id: String) -> void: seen.append(id))
 	tut.start()
 	_ok(tut.active and tut.current_id() == "talk", "starts on the talk step")
+	_ok(str(Tutorial.STEPS[1].get("phrase", "")) == "build a hut near the well",
+		"the first order to copy is a concrete one")
 
 	# A phrase typed before the right step does nothing.
 	tut.notify("plan", [tobias, []])
@@ -73,16 +77,20 @@ func _run() -> void:
 
 	var patch := VoxelPatch.new(Vector3i.ZERO, Vector3i.ONE)
 	crew.job_done.emit(tobias, patch)
-	_ok(tut.current_id() == "ask", "a finished building advances to the question step")
+	_ok(tut.current_id() == "quests", "a finished building opens the starter quests")
 	_ok(town.coins >= coins0 + Tutorial.REWARD_COINS, "the first building pays a reward")
+	_ok(hud.show_roster, "the crew and their trades are on screen during the tutorial")
+	_ok(Crew.trade_short(tobias.role) != "" and Crew.trade_short(mira.role) != "",
+		"every founding trade has a who-does-what line: %s / %s" % [
+			Crew.trade_short(tobias.role), Crew.trade_short(mira.role)])
 
 	hud.instruction_given.emit(tobias, "build a wall")
-	_ok(tut.current_id() == "ask", "an order is not a question")
+	_ok(not tut.quest_done.has("ask"), "an order is not a question")
 	hud.instruction_given.emit(mira, "how is the town doing?")
-	_ok(tut.current_id() == "hire", "a question advances to the hire step")
+	_ok(tut.quest_done.has("ask"), "a question ticks the ask quest")
 
 	crew.roster_changed.emit()
-	_ok(tut.current_id() == "hire", "an unchanged roster does not advance")
+	_ok(not tut.quest_done.has("hire"), "an unchanged roster does not tick the hire quest")
 	var stranger: Worker = null
 	for w: Worker in crew.workers:
 		if not w.hired:
@@ -92,14 +100,24 @@ func _run() -> void:
 	if stranger != null:
 		stranger.hired = true
 		crew.roster_changed.emit()
-		_ok(tut.current_id() == "map", "hiring advances to the map step")
+		_ok(tut.quest_done.has("hire"), "hiring ticks the hire quest")
 		stranger.hired = false
 	map.set_open(true)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_ok(tut.current_id() == "done", "opening the map advances to the end")
+	_ok(tut.quest_done.has("map"), "opening the map ticks the map quest")
 	map.set_open(false)
-	_ok(seen == ["talk", "order", "assume", "build", "ask", "hire", "map", "done"],
+	tut._on_harvested("wheat", 3)
+	_ok(tut.quest_done.has("harvest") and tut.quest_done.has("sow"),
+		"a harvest ticks the harvest (and the sowing before it)")
+	_ok(tut.current_id() == "quests", "the quests stay up until every one is done")
+	var fake := {"id": 9999, "archetype": "bakery", "builder": "tobias", "plot_id": -1, "day": 1}
+	town.buildings.append(fake)
+	tut._check_quests()
+	town.buildings.erase(fake)
+	_ok(tut.quest_done.has("bakery"), "a bakery the crew raised ticks the bakery quest")
+	_ok(tut.current_id() == "done", "every quest done ends the tutorial")
+	_ok(seen == ["talk", "order", "assume", "build", "quests", "done"],
 		"steps came in order: %s" % str(seen))
 
 	# --- save, restore and skip ---------------------------------------------
@@ -107,8 +125,9 @@ func _run() -> void:
 	var t2 := Tutorial.new()
 	add_child(t2)
 	t2.setup(hud, crew, dispatch, town, map, player, clock, ui)
-	t2.restore({"step": 4, "complete": false, "skipped": false})
-	_ok(t2.active and t2.current_id() == "ask", "a mid-tutorial save resumes at its step")
+	t2.restore({"step": 4, "complete": false, "skipped": false, "quests": ["map"]})
+	_ok(t2.active and t2.current_id() == "quests" and t2.quest_done.has("map"),
+		"a mid-tutorial save resumes at its step with its quests")
 	t2.skip()
 	_ok(t2.skipped and not t2.active, "skip ends it")
 	_ok(bool(t2.snapshot()["skipped"]), "skip is remembered in the snapshot")

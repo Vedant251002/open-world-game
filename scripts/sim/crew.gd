@@ -47,7 +47,7 @@ const ROSTER := [
 	},
 	{
 		"id": "tobias", "name": "Tobias", "role": "builder",
-		# Careful, slow, precise. Asks before nearly every job and is almost
+		# Careful, slow, precise. Checks when an order is genuinely vague and is almost
 		# never wrong. Half Mira's pace, and quietly judgemental about it.
 		"traits": {"speed": 0.25, "literalism": 0.60, "initiative": 0.20,
 			"question_threshold": 0.12, "criticism_sensitivity": 0.18},
@@ -99,6 +99,39 @@ const PARTNERS := [
 		"skills": {"carpentry": 1, "masonry": 1, "machining": 0, "piloting": 0},
 	},
 ]
+
+
+## Who does what, in a few words, for the name tag, the roster and the
+## tutorial: "builds anything", "fields & harvest". A trade nobody wrote a
+## short line for uses the first clause of its description.
+const TRADE_SHORT := {
+	"builder": "builds anything",
+	"farmer": "fields & harvest",
+	"shopkeeper": "runs the store",
+	"cook": "cooks & bakes",
+	"baker": "bakes bread",
+	"shepherd": "keeps the flock",
+	"innkeeper": "runs the tavern",
+	"merchant": "buys & sells",
+	"citizen": "not hired",
+}
+
+
+static func trade_short(role: Role) -> String:
+	if role == null:
+		return ""
+	if TRADE_SHORT.has(role.id):
+		return str(TRADE_SHORT[role.id])
+	var d := role.description.strip_edges()
+	if d == "":
+		return ""
+	for cut: String in [":", ";", ".", ","]:
+		var at := d.find(cut)
+		if at > 0:
+			d = d.substr(0, at)
+	if d.length() > 30:
+		d = d.substr(0, 28).strip_edges() + "…"
+	return d.to_lower()
 
 
 static func gender_of(id: String) -> String:

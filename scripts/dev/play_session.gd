@@ -43,6 +43,12 @@ const CASES := [
 	# must not be lost or overwritten, and the player must be told.
 	{"who": "tobias", "say": "build a small shed", "expect": "build",
 		"then": "actually make it a barn", "answer": "you choose, keep it simple"},
+	# Two people thinking at once: the player gives Ren an order while Tobias
+	# is still planning. Both must be taken, neither refused as busy.
+	{"who": "tobias", "say": "build a hut near the well", "expect": "build",
+		"parallel": {"who": "ren", "say": "sow wheat here"}},
+	# The starter quest's hire line, word for word.
+	{"who": "citizen", "say": "I'd like to hire you as a baker", "expect": "hired"},
 ]
 
 var _cases: Array = []
@@ -141,6 +147,17 @@ func _process(delta: float) -> void:
 
 func _tick_ai(thinking: bool) -> void:
 	var expect := str(_c["expect"])
+	if _c.has("parallel") and not _rec.has("par_sent") and thinking and _t > 2.0:
+		_rec["par_sent"] = true
+		var pc: Dictionary = _c["parallel"]
+		var pw := _pick(str(pc["who"]))
+		_log("meanwhile, to %s: \"%s\"" % [pw.display_name(), str(pc["say"])])
+		dispatch.plan_accepted.connect(func(w: Worker, _a: Array) -> void:
+			if w == pw:
+				_rec["par_accepted"] = true
+				_log("  parallel: %s's plan accepted after %.1fs" % [pw.display_name(), _secs()]))
+		dispatch.instruct(pw, str(pc["say"]))
+		_rec["par_thinking"] = pw.awaiting_ai or pw.busy()
 	if _c.has("then") and not _rec.has("then_sent") and thinking and _t > 3.0:
 		_rec["then_sent"] = true
 		_log("second order while thinking: \"%s\"" % str(_c["then"]))
@@ -251,6 +268,13 @@ func _verdict(r: Dictionary) -> String:
 		"hired": ok = bool(r.get("hired", false)) or (_w != null and _w.hired)
 		"refuse": ok = not bool(r.get("accepted", false))
 		_: ok = not (r["lines"] as Array).is_empty() or bool(r.get("accepted", false))
+	# A named building must go straight to a plan, not a question.
+	if e == "build" and r.has("asked"):
+		r["note"] = str(r.get("note", "")) + " ASKED ON A NAMED ORDER"
+	if r.has("par_sent"):
+		var par_ok := bool(r.get("par_thinking", false)) or bool(r.get("par_accepted", false))
+		r["note"] = str(r.get("note", "")) + " parallel=%s" % ("taken" if par_ok else "NOT TAKEN")
+		ok = ok and par_ok
 	r["ok"] = ok
 	return "%s  badge=%s drift=%.1fm statuses=%s %s" % ["OK" if ok else "FAIL",
 		str(r.get("saw_badge", false)), float(r.get("drift", 0.0)),

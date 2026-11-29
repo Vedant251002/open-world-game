@@ -161,6 +161,12 @@ func _refresh_role() -> void:
 	elif worker.role != null:
 		r = "Builder"
 	_role.text = r.to_lower().capitalize() if r != "" else ""
+	# Who does what, on the tag of everybody who works for you, so a "not my
+	# trade" never comes as a surprise.
+	if worker.hired and r != "":
+		var trade := Crew.trade_short(worker.role)
+		if trade != "":
+			_role.text += "  ·  " + trade
 	_role.visible = r != ""
 	# Only for people working for you, and only while they are at something:
 	# a line saying "idle" over everyone standing about is just clutter.
@@ -214,7 +220,14 @@ func _process(delta: float) -> void:
 	_role.visible = shown and _role.text != ""
 	var bubble_up: bool = worker.bubble != null and worker.bubble.visible
 	var badge := shown and _status != "" and (not bubble_up or thinking)
-	var task := shown and _task.text != "" and not bubble_up
+	# While thinking, the task line carries the wait: "Sketching the plan… 12 s".
+	if thinking and worker.pending_question == "":
+		var hint := worker.thinking_hint()
+		var tt := "%s…  %d s" % [hint.substr(0, 1).to_upper() + hint.substr(1), worker.thinking_seconds()]
+		if _task.text != tt:
+			_task.text = tt
+		_task_progress = -1.0
+	var task := shown and _task.text != "" and (not bubble_up or thinking)
 	_task.visible = task
 	var bar := task and _task_progress >= 0.0
 	_bar_bg.visible = bar
@@ -238,7 +251,7 @@ func _process(delta: float) -> void:
 		_task.outline_modulate.a = 0.92 * a
 		# A slow pulse so a working tag reads as live, not a caption.
 		var glow := 0.85 + 0.15 * sin(Time.get_ticks_msec() * 0.004 + _phase)
-		_task.modulate = Color(Color("#b9f0b0") * glow, a)
+		_task.modulate = Color(Color("#9fd4ff" if thinking else "#b9f0b0") * glow, a)
 	if bar:
 		var w := maxf(BAR_PX.x * clampf(_task_progress, 0.0, 1.0), 1.0)
 		_bar.region_rect = Rect2(0.0, 0.0, w, BAR_PX.y)

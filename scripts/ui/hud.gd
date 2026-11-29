@@ -32,6 +32,10 @@ var crew: Crew
 var clock: GameClock
 var town: Town
 
+## The whole crew, with trades, on the main screen (the starter quests turn it
+## on). Otherwise only somebody thinking over an order or waiting on an answer.
+var show_roster := false
+
 var _target: Worker = null
 var _crop: Node3D = null
 var _purse: Label
@@ -629,13 +633,17 @@ func _process(delta: float) -> void:
 		var card: Control = row["card"]
 		# Only somebody waiting on an answer earns a place on the main screen;
 		# the full roster is in the pause menu.
-		var want := i < hired.size() and hired[i].pending_question != ""
+		var want := i < hired.size() and (show_roster or hired[i].pending_question != ""
+			or hired[i].awaiting_ai)
 		if card.visible != want:
 			card.visible = want
 		if not want:
 			continue
 		var w: Worker = hired[i]
 		var job := w.role.name if w.role != null and w.role.id != "builder" else "Builder"
+		var trade := Crew.trade_short(w.role)
+		if trade != "":
+			job += "  ·  " + trade
 		var nm: Label = row["name"]
 		if nm.text != w.display_name():
 			nm.text = w.display_name()
@@ -644,10 +652,20 @@ func _process(delta: float) -> void:
 			rl.text = job.to_upper()
 		var st: Label = row["status"]
 		var stt := w.status_text()
+		# Thinking over an order: what, how far along, and for how long, so a
+		# 20 s reply reads as work under way.
+		if w.awaiting_ai and w.pending_question == "":
+			stt = "%s…  %d s" % [w.thinking_hint(), w.thinking_seconds()]
+			if w.await_text != "":
+				stt = "“%s”  ·  %s" % [w.await_text.left(34), stt]
+		elif w.pending_question != "":
+			stt = "asks: " + w.pending_question
 		if st.text != stt:
 			st.text = stt
-		# Status colour: amber when waiting on you, green when at work, grey idle.
-		var tint := WARN if w.pending_question != "" else (UiTheme.GOOD if w.busy() else UiTheme.FAINT)
+		# Status colour: amber when waiting on you, blue while thinking, green
+		# when at work, grey idle.
+		var tint := WARN if w.pending_question != "" else (UiTheme.SKY if w.awaiting_ai
+			else (UiTheme.GOOD if w.busy() else UiTheme.FAINT))
 		if row["tint"] != tint:
 			row["tint"] = tint
 			(row["dot"] as UiIcon).set_kind("dot", tint)
@@ -682,6 +700,13 @@ func _process(delta: float) -> void:
 		pverb = "Talk to"
 		if _target.role != null:
 			prole = "— " + _target.role.name.to_lower()
+			# Who does what, before the player asks the wrong person.
+			if _target.hired:
+				var trade := Crew.trade_short(_target.role)
+				if trade != "":
+					prole += " (" + trade + ")"
+		if _target.awaiting_ai and _target.pending_question == "":
+			prole = "— %s… %d s (you can keep going)" % [_target.thinking_hint(), _target.thinking_seconds()]
 		if _target.pending_question != "":
 			prole = "— is waiting on an answer"
 			pcol = WARN

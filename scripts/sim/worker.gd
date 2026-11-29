@@ -55,6 +55,34 @@ func holding_for_ai() -> bool:
 	return awaiting_ai and Time.get_ticks_msec() - await_since_ms < AWAIT_HOLD_MS
 
 
+## What the model is thinking about for this worker, set by the Dispatcher
+## each frame: the order being planned, or "" for a line of talk.
+var await_text := ""
+
+
+## Whole seconds since the current wait began (0 when not waiting).
+func thinking_seconds() -> int:
+	if not awaiting_ai:
+		return 0
+	return int((Time.get_ticks_msec() - await_since_ms) / 1000)
+
+
+## A light line for the wait, in the trade's own terms: "sketching the plan",
+## then "working out the materials", then "nearly there" — so a 20 s reply
+## reads as somebody getting on with it. Talk is just "thinking".
+func thinking_hint() -> String:
+	var secs := thinking_seconds()
+	if await_text == "":
+		return "thinking"
+	var builder := role == null or role.id == "builder" or role.can("build")
+	var stages: Array = ["sketching the plan", "working out the materials", "checking the plot",
+		"nearly there"] if builder else ["thinking it over", "working out the job", "nearly there"]
+	var i := mini(int(secs / 8), stages.size() - 1)
+	if secs >= 45:
+		return "still thinking (a slow reply)"
+	return str(stages[i])
+
+
 ## A walk of their own — a stroll, the day's routine taking them to work or
 ## home — rather than a job. A player's order always takes precedence.
 func on_ambient_walk() -> bool:

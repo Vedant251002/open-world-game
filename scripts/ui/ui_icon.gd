@@ -49,6 +49,14 @@ func _draw() -> void:
 		"dot":
 			draw_circle(c, r * 0.9, Color(colour, 0.28))
 			draw_circle(c, r * 0.6, colour)
+		"check":
+			draw_circle(c, r * 0.9, colour)
+			var tw := maxf(s * 0.13, 1.6)
+			var ink := Color(0.08, 0.06, 0.04)
+			draw_polyline(PackedVector2Array([c + Vector2(-r * 0.45, 0.0), c + Vector2(-r * 0.12, r * 0.34),
+				c + Vector2(r * 0.48, -r * 0.36)]), ink, tw, true)
+		"ring":
+			draw_arc(c, r * 0.8, 0.0, TAU, 24, colour, maxf(s * 0.1, 1.4), true)
 		"close":
 			var w := maxf(s * 0.1, 1.5)
 			draw_line(c + Vector2(-r, -r) * 0.55, c + Vector2(r, r) * 0.55, colour, w, true)
